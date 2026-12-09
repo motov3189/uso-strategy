@@ -50,7 +50,16 @@ def test_evaluate_signal_wed_below_prev_fri():
 
 
 def test_select_contracts_bull_put_spread_and_width_clamp():
-    s = Settings(short_offset_pct=-1.0, long_offset_pct=-4.0, min_spread_width_usd=2.0, max_spread_width_usd=10.0)
+    # Default mode is now Delta 0.35 / 0.15 -> selects $135P (-0.31) / $132P (-0.14)
+    s_default = Settings()
+    res_d = select_contracts(_mock_put_chain(), 137.0, date(2026, 12, 11), s_default)
+    assert res_d.ok is True
+    assert res_d.plan.short_strike == 135.0
+    assert res_d.plan.long_strike == 132.0
+    assert res_d.plan.width_usd == 3.0
+
+    # Explicit pct_offset mode (-1% / -4%) -> selects $136P / $132P
+    s = Settings(strike_mode="pct_offset", short_offset_pct=-1.0, long_offset_pct=-4.0, min_spread_width_usd=2.0, max_spread_width_usd=10.0)
     res = select_contracts(_mock_put_chain(), 137.0, date(2026, 12, 11), s)
     assert res.ok is True
     plan = res.plan
@@ -86,9 +95,9 @@ def test_select_contracts_strict_liquidity_skip():
 
 
 def test_sizing_never_rounds_up_above_budget():
-    s = Settings(risk_mode="fixed_usd", risk_fixed_usd=250.0, max_contracts=10)
+    s = Settings(risk_mode="fixed_usd", risk_fixed_usd=200.0, max_contracts=10)
     plan = select_contracts(_mock_put_chain(), 137.0, date(2026, 12, 11), s).plan
-    # max_risk_per_contract ~ $308 > $250 -> must skip, NOT open 1!
+    # max_risk_per_contract ~ $241.5 > $200 -> must skip, NOT open 1!
     sz = compute_sizing(plan, account_nlv=50000, settings=s)
     assert sz.ok is False
     assert sz.contracts == 0

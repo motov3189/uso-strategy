@@ -576,6 +576,21 @@ def bs_price(spot: float, strike: float, t_years: float, sigma: float, opt: str,
     return strike * math.exp(-r * t_years) * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
 
 
+def bs_abs_delta(spot: float, strike: float, t_years: float, sigma: float, opt: str, r: float = 0.045) -> float:
+    if t_years <= 1e-9:
+        if opt == "c":
+            return 1.0 if spot > strike else 0.0
+        return 1.0 if strike > spot else 0.0
+    d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t_years) / (sigma * math.sqrt(t_years))
+    return _norm_cdf(d1) if opt == "c" else abs(_norm_cdf(d1) - 1.0)
+
+
+def _strike_for_abs_delta(spot: float, t_years: float, sigma: float, opt: str, target_delta: float) -> int:
+    lo = max(1, int(spot * 0.72))
+    hi = max(lo + 1, int(spot * 1.15))
+    return min(range(lo, hi + 1), key=lambda k: abs(bs_abs_delta(spot, float(k), t_years, sigma, opt) - target_delta))
+
+
 def discover_uso_csv(market_data_dir: Path | None = None) -> Path | None:
     """Find the longest USO daily CSV archive in ``~/market-data/bars/``."""
     base = (market_data_dir or (Path.home() / "market-data")) / "bars"
@@ -700,8 +715,13 @@ def run_backtest(
         iv = ivs[wed_idx]
 
         if settings.strategy_type == "bull_put_spread":
-            short_k = round(s0 * (1.0 + settings.short_offset_pct / 100.0))
-            raw_long_k = round(s0 * (1.0 + settings.long_offset_pct / 100.0))
+            dte_open = 2.0 / 252.0 if settings.expiry_choice == "this_friday" else 7.0 / 252.0
+            if settings.strike_mode == "delta":
+                short_k = _strike_for_abs_delta(s0, dte_open, iv, "p", settings.short_target_delta)
+                raw_long_k = _strike_for_abs_delta(s0, dte_open, iv, "p", settings.long_target_delta)
+            else:
+                short_k = round(s0 * (1.0 + settings.short_offset_pct / 100.0))
+                raw_long_k = round(s0 * (1.0 + settings.long_offset_pct / 100.0))
             width = short_k - raw_long_k
             if width < settings.min_spread_width_usd:
                 long_k = short_k - int(math.ceil(settings.min_spread_width_usd))
@@ -711,7 +731,6 @@ def run_backtest(
                 long_k = raw_long_k
             if long_k >= short_k:
                 continue
-            dte_open = 2.0 / 252.0 if settings.expiry_choice == "this_friday" else 7.0 / 252.0
             cr0 = (bs_price(s0, short_k, dte_open, iv, "p") - bs_price(s0, long_k, dte_open, iv, "p")) - 1.5 * s0 * slip
             if cr0 < settings.min_credit_usd:
                 continue
@@ -732,8 +751,11 @@ def run_backtest(
                 pnl_r = (cr0 - b1) / max_risk
                 trade_r.append((bars[i].date, pnl_r))
         else:
-            k = round(s0 * (1.0 + settings.call_offset_pct / 100.0))
             dte_open = 7.0 / 252.0 if settings.expiry_choice == "next_friday" else 2.0 / 252.0
+            if settings.strike_mode == "delta":
+                k = _strike_for_abs_delta(s0, dte_open, iv, "c", settings.call_target_delta)
+            else:
+                k = round(s0 * (1.0 + settings.call_offset_pct / 100.0))
             c0 = bs_price(s0, k, dte_open, iv, "c") + s0 * slip
             if c0 <= 0.05:
                 continue

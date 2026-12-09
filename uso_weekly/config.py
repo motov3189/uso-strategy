@@ -114,11 +114,11 @@ class Settings:
     # 策略与选腿
     strategy_type: str = "bull_put_spread"
     expiry_choice: str = "this_friday"
-    strike_mode: str = "pct_offset"
+    strike_mode: str = "delta"
     short_offset_pct: float = -1.0
     long_offset_pct: float = -4.0
     call_offset_pct: float = 0.0
-    short_target_delta: float = 0.30
+    short_target_delta: float = 0.35
     long_target_delta: float = 0.15
     call_target_delta: float = 0.50
     min_spread_width_usd: float = 2.0
