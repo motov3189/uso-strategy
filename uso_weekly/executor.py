@@ -13,6 +13,8 @@ import httpx
 from schwab_client.gateway import GatewayMarketClient, GatewayOptions
 from schwab_client.gateway_trading import GatewayTradingClient
 from schwab_client.orders import (
+    format_futures_price,
+    futures_single_order,
     option_single_limit_order,
     vertical_put_credit_spread_close,
     vertical_put_credit_spread_open,
@@ -21,7 +23,7 @@ from schwab_client.orders import (
 from . import SYMBOL
 from .calendar import ET
 from .config import Settings, config_dir
-from .engine import ContractPlan, DailyBar, SizingResult
+from .engine import ContractPlan, DailyBar, FuturesPlan, SizingResult
 from .store import StateStore
 
 FILLED_STATUSES = frozenset({"FILLED"})
@@ -68,13 +70,18 @@ class GatewayBridge:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.options.token}"} if self.options.token else {}
 
-    def health(self, configured_account_hash: str = "") -> dict[str, Any]:
+    def health(self, configured_account_hash: str = "", *, s2_symbol: str = "/MCL", tv_account: str = "") -> dict[str, Any]:
         info: dict[str, Any] = {
             "gateway_url": self.options.url,
             "connected": False,
             "authorized": False,
             "trading_enabled": False,
             "uso_whitelisted": False,
+            "s2_whitelisted": False,
+            "futures_broker": "tradovate",
+            "tradovate_authorized": False,
+            "tradovate_env": "",
+            "tradovate_account": tv_account or "",
             "account_hash": configured_account_hash or "",
             "account_nlv": None,
             "accounts": [],
@@ -92,8 +99,19 @@ class GatewayBridge:
             if r_set.status_code == 200:
                 sdata = r_set.json().get("settings") or r_set.json().get("data") or r_set.json()
                 info["trading_enabled"] = bool(sdata.get("trading_enabled"))
+                info["futures_broker"] = str(sdata.get("futures_broker") or "tradovate")
                 wl = [str(x).upper() for x in (sdata.get("whitelist") or [])]
                 info["uso_whitelisted"] = SYMBOL in wl
+                s2_u = s2_symbol.upper()
+                info["s2_whitelisted"] = (s2_u in wl) or (s2_u.lstrip("/") in wl)
+            try:
+                tv_st = self.trading.tradovate_status()
+                info["tradovate_authorized"] = bool(tv_st.get("authorized"))
+                info["tradovate_env"] = str(tv_st.get("env") or "")
+                if not info["tradovate_account"] and tv_st.get("account_name"):
+                    info["tradovate_account"] = str(tv_st["account_name"])
+            except Exception:
+                pass
             if info["authorized"]:
                 try:
                     accts = self.trading.get("/accounts")
@@ -129,11 +147,11 @@ class GatewayBridge:
             info["error"] = f"无法连接 schwab-gateway：{exc}"
         return info
 
-    def fetch_daily_bars(self) -> list[DailyBar]:
+    def fetch_daily_bars(self, symbol: str = SYMBOL) -> list[DailyBar]:
         now_ms = int(time.time() * 1000)
         start_ms = now_ms - 60 * 86400 * 1000
         payload = self.market.get("/pricehistory", {
-            "symbol": SYMBOL,
+            "symbol": symbol,
             "periodType": "year",
             "frequencyType": "daily",
             "frequency": "1",
@@ -159,6 +177,36 @@ class GatewayBridge:
             if prev is None or int(dt_ms) >= prev[0]:
                 by_date[d_str] = (int(dt_ms), bar)
         return [by_date[k][1] for k in sorted(by_date.keys())]
+
+    def fetch_futures_quote(self, symbol: str) -> tuple[str, float, float, float]:
+        """Return (resolved_symbol, mid_or_last, bid, ask) for /MCL or /CL via schwab-gateway."""
+        payload = self.market.get("/quotes", {"symbols": symbol, "fields": "quote,reference"})
+        resolved_sym = symbol
+        entry = payload.get(symbol)
+        if not isinstance(entry, dict) and payload:
+            resolved_sym, entry = next(iter(payload.items()))
+        q = entry.get("quote") if isinstance(entry, dict) else {}
+        if not isinstance(q, dict):
+            q = {}
+        bid = float(q.get("bidPrice") or 0.0)
+        ask = float(q.get("askPrice") or 0.0)
+        last = float(q.get("lastPrice") or q.get("mark") or q.get("closePrice") or 0.0)
+        px = round((bid + ask) / 2.0, 2) if (bid > 0 and ask >= bid) else round(last, 2)
+        if px <= 0:
+            raise RuntimeError(f"无法解析期货 {symbol} 实时价格：{payload!r}")
+        return resolved_sym, px, bid, ask
+
+    def tradovate_place_order(self, order: dict, *, account: str | None = None) -> dict:
+        return self.trading.tradovate_place_order(order, account=account or None)
+
+    def tradovate_get_order(self, order_id: str | int) -> dict:
+        return self.trading.tradovate_get_order(order_id)
+
+    def tradovate_cancel_order(self, order_id: str | int) -> dict:
+        return self.trading.tradovate_cancel_order(order_id)
+
+    def tradovate_positions(self, *, account: str | None = None) -> list[dict]:
+        return self.trading.tradovate_positions(account=account or None)
 
     def fetch_spot_price(self) -> float:
         payload = self.market.get("/quotes", {"symbols": SYMBOL, "fields": "quote"})
@@ -678,7 +726,10 @@ class OrderExecutor:
     def reconcile_live_cycles(self, account_hash: str) -> list[str]:
         """Reconcile active LIVE cycles strictly by tracked OCC symbols (ignores other USO options)."""
         notes: list[str] = []
-        cycles = self.store.find_live_reconcilable_cycles()
+        cycles = [
+            c for c in self.store.find_live_reconcilable_cycles()
+            if c.get("strategy_type") != "futures_long"
+        ]
         if not cycles or not account_hash:
             return notes
 
@@ -750,4 +801,293 @@ class OrderExecutor:
                     self.store.update_cycle(c["id"], state="ERROR_PAUSED", last_error=msg)
                     self.store.add_event("ERROR", "reconcile_mismatch", msg)
                     notes.append(msg)
+        return notes
+
+    # ── Strategy 2: Crude Oil Futures Execution & Reconciliation (Tradovate) ──
+
+    def execute_futures_open(
+        self,
+        *,
+        cycle_id: int,
+        plan: FuturesPlan,
+        sizing: SizingResult,
+        settings: Settings,
+        tv_account: str = "",
+        mode: str | None = None,
+    ) -> ExecutionResult:
+        run_mode = (mode or settings.mode).upper()
+        entry_px = round(plan.entry_price, 2)
+
+        if run_mode == "DRY_RUN":
+            self.store.update_cycle(
+                cycle_id,
+                state="SKIPPED_DRY_RUN",
+                short_symbol=plan.contract_symbol,
+                long_symbol=plan.symbol,
+                contracts=sizing.contracts,
+                multiplier=plan.multiplier,
+                risk_budget_usd=sizing.risk_budget_usd,
+                actual_max_risk_usd=sizing.actual_max_risk_usd,
+                stop_price=plan.stop_price,
+                take_profit_price=plan.take_profit_price,
+                plan_json=json.dumps(plan.to_dict(), ensure_ascii=False),
+                skip_reason="DRY_RUN_OBSERVE_ONLY",
+            )
+            self.store.add_event(
+                "INFO", "s2_dry_run",
+                f"[策略2·观察] 拟做多 {plan.symbol} {sizing.contracts}手 @ ${entry_px:.2f}，止损 {f'${plan.stop_price:.2f}' if plan.stop_price else '无'}（1R=${sizing.actual_max_risk_usd:.2f}）。",
+            )
+            return ExecutionResult(True, "SKIPPED_DRY_RUN", entry_px, detail="DRY_RUN")
+
+        if run_mode == "PAPER":
+            self.store.record_order_attempt(
+                cycle_id=cycle_id, side="OPEN", status="FILLED",
+                order_type=f"PAPER_{settings.s2_order_type.upper()}", limit_price=entry_px,
+                quantity=sizing.contracts, fill_price=entry_px,
+                detail=f"策略2模拟开仓 {plan.contract_symbol}",
+            )
+            self.store.update_cycle(
+                cycle_id,
+                state="OPEN",
+                short_symbol=plan.contract_symbol,
+                long_symbol=plan.symbol,
+                contracts=sizing.contracts,
+                multiplier=plan.multiplier,
+                risk_budget_usd=sizing.risk_budget_usd,
+                actual_max_risk_usd=sizing.actual_max_risk_usd,
+                entry_price=entry_px,
+                stop_price=plan.stop_price,
+                take_profit_price=plan.take_profit_price,
+                opened_at=self._now().isoformat(timespec="seconds"),
+                plan_json=json.dumps(plan.to_dict(), ensure_ascii=False),
+                skip_reason=None,
+            )
+            self.store.add_event(
+                "INFO", "s2_paper_fill",
+                f"[策略2·模拟] 开多 {plan.symbol} {sizing.contracts}手 @ ${entry_px:.2f}，保护止损 {f'${plan.stop_price:.2f}' if plan.stop_price else '无'}。",
+            )
+            return ExecutionResult(True, "OPEN", entry_px, detail="PAPER_FILLED")
+
+        # LIVE via Tradovate
+        self.store.update_cycle(
+            cycle_id,
+            state="ENTERING",
+            short_symbol=plan.contract_symbol,
+            long_symbol=plan.symbol,
+            contracts=sizing.contracts,
+            multiplier=plan.multiplier,
+            risk_budget_usd=sizing.risk_budget_usd,
+            actual_max_risk_usd=sizing.actual_max_risk_usd,
+            stop_price=plan.stop_price,
+            take_profit_price=plan.take_profit_price,
+            plan_json=json.dumps(plan.to_dict(), ensure_ascii=False),
+            skip_reason=None,
+        )
+        spec = futures_single_order(
+            plan.symbol, "LONG", sizing.contracts,
+            entry_type=settings.s2_order_type,
+            entry_price=entry_px if settings.s2_order_type == "Limit" else None,
+            time_in_force="Day",
+            tick=0.01,
+        )
+        try:
+            resp = self.bridge.tradovate_place_order(spec, account=tv_account or None)
+            oid = _extract_order_id(resp)
+            self.store.record_order_attempt(
+                cycle_id=cycle_id, side="OPEN", broker_order_id=oid,
+                order_type=spec["orderType"], limit_price=entry_px,
+                quantity=sizing.contracts, status="SUBMITTED", payload=spec,
+            )
+        except Exception as exc:
+            self.store.record_order_attempt(
+                cycle_id=cycle_id, side="OPEN", order_type=spec["orderType"],
+                limit_price=entry_px, quantity=sizing.contracts, status="ERROR", detail=str(exc),
+            )
+            self.store.update_cycle(cycle_id, state="ERROR_PAUSED", last_error=str(exc))
+            self.store.add_event("ERROR", "s2_open_error", f"[策略2·实盘] 期货下单失败：{exc}")
+            return ExecutionResult(False, "ERROR_PAUSED", detail=str(exc))
+
+        # Poll for fill
+        fill_px = entry_px
+        filled = False
+        for _ in range(max(1, settings.entry_timeout_sec // max(5, settings.chase_interval_sec))):
+            self._sleep(min(5, settings.chase_interval_sec))
+            try:
+                st_obj = self.bridge.tradovate_get_order(oid) if oid else {}
+                st = str(st_obj.get("ordStatus") or st_obj.get("status") or "").upper()
+                if st in FILLED_STATUSES:
+                    fill_px = _extract_fill_price(st_obj, entry_px)
+                    filled = True
+                    break
+                if st in DEAD_STATUSES:
+                    break
+            except Exception:
+                continue
+
+        if not filled:
+            if oid:
+                try:
+                    self.bridge.tradovate_cancel_order(oid)
+                except Exception:
+                    pass
+            self.store.update_cycle(cycle_id, state="SKIPPED_UNFILLED", skip_reason="FUTURES_OPEN_UNFILLED")
+            self.store.add_event("WARN", "s2_unfilled", f"[策略2] {plan.symbol} 开仓未成交已撤单。")
+            return ExecutionResult(False, "SKIPPED_UNFILLED", detail="期货开仓未成交")
+
+        # Place protective resting GTC Stop order on Tradovate if stop_price is set
+        stop_oid = ""
+        if plan.stop_price is not None:
+            sl_spec = {
+                "action": "Sell",
+                "symbol": plan.symbol,
+                "orderQty": sizing.contracts,
+                "orderType": "Stop",
+                "stopPrice": format_futures_price(plan.stop_price, tick=0.01),
+                "timeInForce": "GTC",
+                "isAutomated": True,
+            }
+            try:
+                sl_resp = self.bridge.tradovate_place_order(sl_spec, account=tv_account or None)
+                stop_oid = _extract_order_id(sl_resp)
+                self.store.record_order_attempt(
+                    cycle_id=cycle_id, side="STOP", broker_order_id=stop_oid,
+                    order_type="Stop", limit_price=plan.stop_price,
+                    quantity=sizing.contracts, status="WORKING", payload=sl_spec,
+                )
+            except Exception as exc:
+                self.store.add_event("ERROR", "s2_stop_error", f"[策略2] 挂保护止损单失败（将由后台盯市兜底）：{exc}")
+
+        self.store.record_order_attempt(
+            cycle_id=cycle_id, side="OPEN", broker_order_id=oid,
+            order_type=spec["orderType"], limit_price=entry_px,
+            quantity=sizing.contracts, status="FILLED", fill_price=fill_px,
+        )
+        self.store.update_cycle(
+            cycle_id, state="OPEN", entry_price=fill_px,
+            stop_order_id=stop_oid or None,
+            opened_at=self._now().isoformat(timespec="seconds"),
+        )
+        self.store.add_event(
+            "INFO", "s2_live_fill",
+            f"[策略2·Tradovate] 开多成交 {plan.symbol} {sizing.contracts}手 @ ${fill_px:.2f}，止损单={stop_oid or '软件盯市'}。",
+        )
+        return ExecutionResult(True, "OPEN", fill_px, detail="LIVE_FILLED")
+
+    def execute_futures_close(
+        self,
+        *,
+        cycle: dict,
+        current_price: float,
+        reason: str,
+        settings: Settings,
+        tv_account: str = "",
+    ) -> ExecutionResult:
+        mode = str(cycle["mode"]).upper()
+        qty = int(cycle["contracts"])
+        mult = float(cycle.get("multiplier") or 100.0)
+        entry_px = float(cycle["entry_price"])
+        max_risk = float(cycle["actual_max_risk_usd"])
+
+        if mode == "PAPER":
+            exit_px = round(current_price, 2)
+            pnl_usd = round((exit_px - entry_px) * mult * qty, 2)
+            pnl_r = round(pnl_usd / max_risk, 4) if max_risk > 0 else 0.0
+            self.store.record_order_attempt(
+                cycle_id=cycle["id"], side="CLOSE", status="FILLED",
+                order_type="PAPER_CLOSE", limit_price=exit_px,
+                quantity=qty, fill_price=exit_px, detail=reason,
+            )
+            self.store.update_cycle(
+                cycle["id"], state="CLOSED", exit_price=exit_px, exit_reason=reason,
+                realized_pnl_usd=pnl_usd, realized_pnl_r=pnl_r,
+                closed_at=self._now().isoformat(timespec="seconds"),
+            )
+            self.store.add_event(
+                "INFO", "s2_paper_close",
+                f"[策略2·模拟] 平仓 {cycle['symbol']} ({reason}) @ ${exit_px:.2f}，盈亏 ${pnl_usd:+.2f} ({pnl_r:+.2f}R)。",
+            )
+            return ExecutionResult(True, "CLOSED", exit_px, detail=reason)
+
+        if mode != "LIVE":
+            return ExecutionResult(False, cycle["state"], detail=f"模式 {mode} 无需平仓")
+
+        # Cancel resting protective stop order before closing
+        if cycle.get("stop_order_id"):
+            try:
+                self.bridge.tradovate_cancel_order(cycle["stop_order_id"])
+            except Exception:
+                pass
+
+        self.store.update_cycle(cycle["id"], state="CLOSING")
+        spec = futures_single_order(
+            cycle["symbol"], "SHORT", qty,
+            entry_type="Market", time_in_force="Day", tick=0.01,
+        )
+        try:
+            resp = self.bridge.tradovate_place_order(spec, account=tv_account or None)
+            oid = _extract_order_id(resp)
+            self._sleep(2)
+            st_obj = self.bridge.tradovate_get_order(oid) if oid else {}
+            exit_px = _extract_fill_price(st_obj, current_price)
+        except Exception as exc:
+            self.store.update_cycle(cycle["id"], state="ERROR_PAUSED", last_error=str(exc))
+            self.store.add_event("ERROR", "s2_close_error", f"[策略2·Tradovate] 平仓失败：{exc}")
+            return ExecutionResult(False, "ERROR_PAUSED", detail=str(exc))
+
+        pnl_usd = round((exit_px - entry_px) * mult * qty, 2)
+        pnl_r = round(pnl_usd / max_risk, 4) if max_risk > 0 else 0.0
+        self.store.record_order_attempt(
+            cycle_id=cycle["id"], side="CLOSE", broker_order_id=oid,
+            order_type="Market", limit_price=current_price,
+            quantity=qty, status="FILLED", fill_price=exit_px, detail=reason,
+        )
+        self.store.update_cycle(
+            cycle["id"], state="CLOSED", exit_price=exit_px, exit_reason=reason,
+            realized_pnl_usd=pnl_usd, realized_pnl_r=pnl_r,
+            closed_at=self._now().isoformat(timespec="seconds"),
+        )
+        self.store.add_event(
+            "INFO", "s2_live_close",
+            f"[策略2·Tradovate] 平仓完成 {cycle['symbol']} ({reason}) @ ${exit_px:.2f}，盈亏 ${pnl_usd:+.2f} ({pnl_r:+.2f}R)。",
+        )
+        return ExecutionResult(True, "CLOSED", exit_px, detail=reason)
+
+    def reconcile_live_futures(self, tv_account: str = "") -> list[str]:
+        """Reconcile open LIVE futures cycles against Tradovate positions."""
+        notes: list[str] = []
+        cycles = [
+            c for c in self.store.find_live_reconcilable_cycles()
+            if c.get("strategy_type") == "futures_long"
+        ]
+        if not cycles:
+            return notes
+        positions = self.bridge.tradovate_positions(account=tv_account or None)
+        net_by_root: dict[str, int] = {}
+        for p in positions or []:
+            sym = str(p.get("symbol") or p.get("contractName") or "").strip().upper().lstrip("/")
+            qty = int(round(float(p.get("netPos") or 0)))
+            if sym and qty != 0:
+                for root in ("MCL", "CL"):
+                    if sym.startswith(root):
+                        net_by_root["/" + root] = net_by_root.get("/" + root, 0) + qty
+                        break
+        for c in cycles:
+            actual = net_by_root.get(c["symbol"], 0)
+            expected = int(c["contracts"] or 0)
+            if actual == expected:
+                continue
+            if actual == 0:
+                self.store.update_cycle(
+                    c["id"], state="CLOSED_EXTERNALLY",
+                    exit_reason="STOP_OR_MANUAL_CLOSE",
+                    closed_at=self._now().isoformat(timespec="seconds"),
+                )
+                msg = f"[策略2] {c['week_key']} {c['symbol']} 在 Tradovate 端已归零（触发保护止损或手动平仓），已同步状态。"
+                self.store.add_event("INFO", "s2_reconcile_closed", msg)
+                notes.append(msg)
+            else:
+                msg = f"[策略2] {c['week_key']} {c['symbol']} 持仓不符（预期 {expected}，实际 {actual}），已暂停告警。"
+                self.store.update_cycle(c["id"], state="ERROR_PAUSED", last_error=msg)
+                self.store.add_event("ERROR", "s2_reconcile_mismatch", msg)
+                notes.append(msg)
         return notes

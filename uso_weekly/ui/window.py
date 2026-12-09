@@ -58,13 +58,14 @@ MODE_LABELS = ["观察模式 (DRY_RUN)", "模拟成交 (PAPER)", "实盘自动 (
 
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, client: DaemonClient | None = None):
-        super().__init__(application=app, title="USO Weekly · 期权自动交易系统")
-        self.set_default_size(1060, 760)
+        super().__init__(application=app, title="USO Weekly · 双策略自动交易系统（期权 + 原油期货）")
+        self.set_default_size(1160, 820)
         self.client = client or DaemonClient()
         self._state: dict[str, Any] | None = None
         self._suppress_mode_signal = False
         self._settings_loaded = False
         self._history_mode = "PAPER"
+        self._history_strategy = "all"
 
         self._build_ui()
         self._refresh_all_async()
@@ -79,10 +80,15 @@ class MainWindow(Gtk.ApplicationWindow):
         title_lbl.add_css_class("hero-title")
         hb.pack_start(title_lbl)
 
-        self._gw_pill = Gtk.Label(label="网关检测中…")
+        self._gw_pill = Gtk.Label(label="Schwab 检测中…")
         self._gw_pill.add_css_class("pill")
         self._gw_pill.add_css_class("pill-warn")
         hb.pack_start(self._gw_pill)
+
+        self._tv_pill = Gtk.Label(label="Tradovate 检测中…")
+        self._tv_pill.add_css_class("pill")
+        self._tv_pill.add_css_class("pill-info")
+        hb.pack_start(self._tv_pill)
 
         self._mode_dd = Gtk.DropDown.new_from_strings(MODE_LABELS)
         self._mode_dd.connect("notify::selected", self._on_mode_changed)
@@ -119,8 +125,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self._offline_box.set_visible(False)
         root.append(self._offline_box)
 
-        # Weekly Focus Card
-        root.append(self._build_weekly_card())
+        # Dual Strategy Cards (Strategy 1: USO Options | Strategy 2: Crude Oil Futures)
+        cards_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        cards_row.set_homogeneous(True)
+        cards_row.append(self._build_weekly_card())
+        cards_row.append(self._build_s2_card())
+        root.append(cards_row)
 
         # Bottom Notebook with 4 Tabs
         nb = Gtk.Notebook()
@@ -195,6 +205,58 @@ class MainWindow(Gtk.ApplicationWindow):
         frame.set_child(box)
         return frame
 
+    def _build_s2_card(self) -> Gtk.Widget:
+        frame = Gtk.Frame()
+        frame.add_css_class("card-box")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._s2_title = Gtk.Label(label="策略 2 · 原油期货 (/MCL)")
+        self._s2_title.add_css_class("hero-title")
+        self._s2_title.set_xalign(0)
+        self._s2_title.set_hexpand(True)
+        self._s2_pill = Gtk.Label(label="未启用")
+        self._s2_pill.add_css_class("pill")
+        self._s2_pill.add_css_class("pill-info")
+        top.append(self._s2_title)
+        top.append(self._s2_pill)
+        box.append(top)
+
+        self._s2_signal_line = Gtk.Label(label="上周五基准(/CL)：—  |  实时价：—  |  ATR(14)：—")
+        self._s2_signal_line.set_xalign(0)
+        self._s2_signal_line.set_wrap(True)
+        self._s2_signal_line.add_css_class("mono")
+        box.append(self._s2_signal_line)
+
+        self._s2_plan_line = Gtk.Label(label="点击「期货试算」读取实时 /CL ATR14、保护止损位与 1R 手数")
+        self._s2_plan_line.set_xalign(0)
+        self._s2_plan_line.set_wrap(True)
+        self._s2_plan_line.add_css_class("mono")
+        box.append(self._s2_plan_line)
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._s2_state_lbl = Gtk.Label(label="状态：IDLE")
+        self._s2_state_lbl.set_xalign(0)
+        self._s2_state_lbl.set_hexpand(True)
+        self._s2_state_lbl.add_css_class("muted")
+        bottom.append(self._s2_state_lbl)
+
+        self._s2_eval_btn = Gtk.Button(label="期货试算")
+        self._s2_eval_btn.connect("clicked", self._on_s2_evaluate_clicked)
+        self._s2_enter_btn = Gtk.Button(label="手动做多期货")
+        self._s2_enter_btn.add_css_class("suggested-action")
+        self._s2_enter_btn.connect("clicked", self._on_s2_enter_clicked)
+        bottom.append(self._s2_eval_btn)
+        bottom.append(self._s2_enter_btn)
+        box.append(bottom)
+
+        frame.set_child(box)
+        return frame
+
     def _build_positions_tab(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_top(10)
@@ -238,6 +300,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self._hist_dd = Gtk.DropDown.new_from_strings(["PAPER（模拟盘）", "LIVE（实盘）", "DRY_RUN（观察）"])
         self._hist_dd.connect("notify::selected", self._on_hist_mode_changed)
         top.append(self._hist_dd)
+        top.append(Gtk.Label(label="策略筛选："))
+        self._hist_strat_dd = Gtk.DropDown.new_from_strings(["全部策略", "策略 1 (USO期权)", "策略 2 (原油期货)"])
+        self._hist_strat_dd.connect("notify::selected", self._on_hist_strat_changed)
+        top.append(self._hist_strat_dd)
         btn_ref = Gtk.Button(label="刷新历史")
         btn_ref.connect("clicked", lambda *_: self._refresh_history_async())
         top.append(btn_ref)
@@ -330,7 +396,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _refresh_history_async(self) -> None:
         mode = self._history_mode
-        self._run_bg(lambda: self.client.history(mode), self._apply_history, lambda _: None)
+        strat = self._history_strategy
+        self._run_bg(lambda: self.client.history(mode, strategy=strat), self._apply_history, lambda _: None)
 
     def _refresh_events_async(self) -> None:
         self._run_bg(lambda: self.client.recent_events(120), self._apply_events, lambda _: None)
@@ -357,19 +424,31 @@ class MainWindow(Gtk.ApplicationWindow):
         ev = st.get("last_evaluation")
         mtms = st.get("live_mtm") or []
 
-        # Gateway pill
+        # Gateway pill (Schwab) + Tradovate pill
         if not gw.get("connected"):
-            self._gw_pill.set_text("网关离线")
+            self._gw_pill.set_text("Schwab离线")
             self._set_pill_class(self._gw_pill, "pill-err")
         elif not gw.get("authorized"):
             self._gw_pill.set_text("Schwab未授权")
             self._set_pill_class(self._gw_pill, "pill-err")
         elif not gw.get("uso_whitelisted") or not gw.get("trading_enabled"):
-            self._gw_pill.set_text("网关就绪(未开USO实盘闸)")
+            self._gw_pill.set_text("Schwab就绪(未开USO闸)")
             self._set_pill_class(self._gw_pill, "pill-warn")
         else:
-            self._gw_pill.set_text("网关已连 · USO就绪")
+            self._gw_pill.set_text("Schwab·USO就绪")
             self._set_pill_class(self._gw_pill, "pill-ok")
+
+        tv_env = gw.get("tradovate_env") or "?"
+        if gw.get("tradovate_authorized"):
+            if gw.get("s2_whitelisted"):
+                self._tv_pill.set_text(f"TV({tv_env})·{settings.get('s2_symbol','/MCL')}就绪")
+                self._set_pill_class(self._tv_pill, "pill-ok")
+            else:
+                self._tv_pill.set_text(f"TV({tv_env})·未加{settings.get('s2_symbol','/MCL')}白名单")
+                self._set_pill_class(self._tv_pill, "pill-warn")
+        else:
+            self._tv_pill.set_text("Tradovate未授权")
+            self._set_pill_class(self._tv_pill, "pill-err")
 
         # Sync mode selector
         mode = settings.get("mode", "DRY_RUN")
@@ -386,13 +465,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self._settings_panel.load_values(settings)
             self._settings_loaded = True
 
-        # Weekly card header & countdown
+        # Weekly card header & countdown (Strategy 1)
         wk = sched.get("week_key", "—")
         eval_iso = sched.get("eval_dt_et") or "假日休市"
         exit_iso = sched.get("exit_dt_et") or "—"
-        paused_tag = " · [已暂停开仓]" if paused else ""
+        s1_tag = "启用" if settings.get("s1_enabled", True) else "已关闭"
+        paused_tag = " · [已暂停]" if paused else ""
         self._week_title.set_text(
-            f"本周 {wk} · {settings.get('strategy_type', '')} · 模式 {mode}{paused_tag}"
+            f"策略 1 · USO 期权 ({s1_tag}) · {wk}{paused_tag}"
         )
 
         # Signal line
@@ -465,6 +545,50 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 lb.add_css_class("step-idle")
 
+        # Strategy 2 Card update
+        s2_sched = st.get("s2_schedule") or {}
+        s2_cur = st.get("s2_current_cycle")
+        s2_ev = st.get("s2_last_evaluation")
+        s2_en = bool(settings.get("s2_enabled", False))
+        s2_sym = settings.get("s2_symbol", "/MCL")
+        self._s2_title.set_text(f"策略 2 · 原油期货 {s2_sym} ({'启用' if s2_en else '关闭'}) · {s2_sched.get('week_key', wk)}")
+        if not s2_en:
+            self._s2_pill.set_text("自动未启用(可手动试算)")
+            self._set_pill_class(self._s2_pill, "pill-info")
+        elif s2_ev and (s2_ev.get("signal") or {}).get("triggered"):
+            self._s2_pill.set_text("✅ 满足做多")
+            self._set_pill_class(self._s2_pill, "pill-ok")
+        elif s2_ev:
+            self._s2_pill.set_text("⏸ 未满足")
+            self._set_pill_class(self._s2_pill, "pill-warn")
+        else:
+            self._s2_pill.set_text("待试算")
+            self._set_pill_class(self._s2_pill, "pill-info")
+
+        s2_eval_t = (s2_sched.get("eval_dt_et") or "—")[:16].replace("T", " ")
+        s2_exit_t = (s2_sched.get("exit_dt_et") or "—")[:16].replace("T", " ")
+        if s2_ev and s2_ev.get("signal") and s2_ev.get("plan"):
+            sig2 = s2_ev["signal"]
+            p2 = s2_ev["plan"]
+            sz2 = s2_ev.get("sizing") or {}
+            self._s2_signal_line.set_text(
+                f"上周五(/CL {sig2['prev_fri_date']}): ${sig2['prev_fri_close']:.2f} | "
+                f"{p2['contract_symbol']}: ${s2_ev['spot']:.2f} ({sig2['change_pct']:+.2f}%) | "
+                f"ATR14=${p2['atr14_usd']:.2f} ({p2['atr14_pct']:.1f}%)"
+            )
+            sl_s = f"${p2['stop_price']:.2f} (-${p2['stop_distance_usd']:.2f})" if p2.get("stop_price") else "无硬止损"
+            self._s2_plan_line.set_text(
+                f"止损({p2['stop_mode']}): {sl_s} · 单手1R=${p2['max_risk_per_contract']:.0f} · "
+                f"预算${sz2.get('risk_budget_usd',0):.0f} → {sz2.get('contracts',0)}手 ({sz2.get('detail','')})"
+            )
+        else:
+            self._s2_signal_line.set_text(
+                f"入场: {s2_eval_t} ET ({settings.get('s2_entry_timing','wed_close')}) | "
+                f"平仓: {s2_exit_t} ET ({settings.get('s2_exit_timing','thu_close')})"
+            )
+        s2_st_name = s2_cur["state"] if s2_cur else "IDLE"
+        self._s2_state_lbl.set_text(f"本周状态：{s2_st_name} · 止损 {settings.get('s2_stop_mode')} ({settings.get('s2_stop_atr_mult')}×ATR)")
+
         # Active positions tab
         if active:
             lines = []
@@ -507,10 +631,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         # Diagnostics
         self._diag_lbl.set_text(
-            f"Gateway: {gw.get('gateway_url')} | connected={gw.get('connected')} | authorized={gw.get('authorized')} | "
-            f"trading_enabled={gw.get('trading_enabled')} | USO_whitelisted={gw.get('uso_whitelisted')} | "
-            f"account={gw.get('account_hash') or '未选'} | NLV={gw.get('account_nlv') or '—'} | "
-            f"now_et={st.get('now_et')} | market_open={st.get('market_open')}"
+            f"Schwab: authorized={gw.get('authorized')} | USO_wl={gw.get('uso_whitelisted')} | acct={gw.get('account_hash') or '未选'} (NLV={gw.get('account_nlv') or '—'})\n"
+            f"Tradovate: authorized={gw.get('tradovate_authorized')} | env={gw.get('tradovate_env') or '—'} | acct={gw.get('tradovate_account') or '—'} | {settings.get('s2_symbol','/MCL')}_wl={gw.get('s2_whitelisted')}\n"
+            f"Gateway: {gw.get('gateway_url')} | trading_enabled={gw.get('trading_enabled')} | now_et={st.get('now_et')} | market_open={st.get('market_open')}"
         )
 
     def _apply_history(self, data: dict[str, Any]) -> None:
@@ -628,7 +751,41 @@ class MainWindow(Gtk.ApplicationWindow):
         def err(msg):
             self._eval_btn.set_sensitive(True)
             self._show_error(msg)
-        self._run_bg(self.client.evaluate_now, done, err)
+        self._run_bg(lambda: self.client.evaluate_now(strategy="s1"), done, err)
+
+    def _on_s2_evaluate_clicked(self, *_args) -> None:
+        self._s2_eval_btn.set_sensitive(False)
+        def done(_res):
+            self._s2_eval_btn.set_sensitive(True)
+            self._refresh_all_async()
+        def err(msg):
+            self._s2_eval_btn.set_sensitive(True)
+            self._show_error(msg)
+        self._run_bg(lambda: self.client.evaluate_now(strategy="s2"), done, err)
+
+    def _on_s2_enter_clicked(self, *_args) -> None:
+        def after_eval(ev):
+            mode = ((self._state or {}).get("settings") or {}).get("mode", "DRY_RUN")
+            plan = ev.get("plan")
+            sz = ev.get("sizing") or {}
+            if not plan or not sz.get("ok"):
+                self._show_error(sz.get("detail") or "当前策略 2 仓位校验未通过。")
+                return
+            sl_txt = f"${plan['stop_price']:.2f}" if plan.get("stop_price") else "无硬止损"
+            detail = (
+                f"策略 2（原油期货）· 模式：{mode}\n"
+                f"合约：{plan['contract_symbol']}（{plan['symbol']}，${plan['multiplier']:.0f}/点）\n"
+                f"当前价：${ev['spot']:.2f}（上周五 ${ev['signal']['prev_fri_close']:.2f}）\n"
+                f"保护止损：{sl_txt}（ATR14=${plan['atr14_usd']:.2f}）\n"
+                f"数量：{sz['contracts']} 手 · 实际 1R 风险：${sz['actual_max_risk_usd']:.2f}\n\n"
+                f"确认立即执行策略 2 做多吗？"
+            )
+            p_hash = plan["plan_hash"]
+            self._confirm("确认手动执行策略 2（原油期货）", detail, lambda: self._run_bg(
+                lambda: self.client.enter_now(p_hash, strategy="s2"),
+                lambda r: (self._refresh_all_async(), self._show_info("策略 2 执行结果", json.dumps(r, ensure_ascii=False, indent=2))),
+            ))
+        self._run_bg(lambda: self.client.evaluate_now(strategy="s2"), after_eval)
 
     def _on_preview_clicked(self, *_args) -> None:
         self._prev_btn.set_sensitive(False)
@@ -682,6 +839,13 @@ class MainWindow(Gtk.ApplicationWindow):
             self._history_mode = modes[idx]
             self._refresh_history_async()
 
+    def _on_hist_strat_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        strats = ["all", "s1", "s2"]
+        idx = dd.get_selected()
+        if 0 <= idx < len(strats):
+            self._history_strategy = strats[idx]
+            self._refresh_history_async()
+
     def _on_save_settings(self, vals: dict[str, Any]) -> None:
         def ok(saved):
             self._settings_panel.load_values(saved)
@@ -691,14 +855,18 @@ class MainWindow(Gtk.ApplicationWindow):
             self._settings_panel.set_status(f"❌ 保存失败：{msg}", is_error=True)
         self._run_bg(lambda: self.client.save_settings(vals), ok, err)
 
-    def _on_run_backtest(self, vals: dict[str, Any], iv_mult: float, hold_fri: bool) -> None:
-        self._settings_panel.set_status("正在用本地 5 年日线跑 Black-Scholes 近似回测…", is_error=False)
+    def _on_run_backtest(self, vals: dict[str, Any], strategy: str, iv_mult: float, hold_fri: bool) -> None:
+        lbl = "策略 1（USO 期权）" if strategy == "s1" else "策略 2（原油期货）"
+        self._settings_panel.set_status(f"正在用本地 5 年日线跑 {lbl} 回测…", is_error=False)
         def ok(rep):
-            self._settings_panel.set_status("✅ 回测完成。", is_error=False)
+            self._settings_panel.set_status(f"✅ {lbl} 回测完成。", is_error=False)
             self._show_backtest_dialog(rep)
         def err(msg):
             self._settings_panel.set_status(f"❌ 回测失败：{msg}", is_error=True)
-        self._run_bg(lambda: self.client.run_backtest(vals, iv_hv_multiplier=iv_mult, hold_spread_to_expiry=hold_fri), ok, err)
+        self._run_bg(
+            lambda: self.client.run_backtest(vals, strategy=strategy, iv_hv_multiplier=iv_mult, hold_spread_to_expiry=hold_fri),
+            ok, err,
+        )
 
     def _show_backtest_dialog(self, rep: dict[str, Any]) -> None:
         win = Gtk.Window(transient_for=self, modal=True, title="5 年日线 Black-Scholes 理论近似回测")

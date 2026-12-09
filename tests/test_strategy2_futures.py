@@ -1,0 +1,158 @@
+"""Unit & integration tests for Strategy 2 (Crude Oil Futures /MCL & /CL)."""
+from datetime import date, datetime
+from pathlib import Path
+from aiohttp.test_utils import TestClient, TestServer
+import pytest
+
+from uso_weekly.calendar import ET, futures_week_schedule
+from uso_weekly.config import DaemonConfig, Settings
+from uso_weekly.daemon import UsoWeeklyDaemon
+from uso_weekly.engine import (
+    DailyBar, build_futures_plan, compute_atr14, evaluate_futures_exit,
+    load_daily_bars_csv, run_futures_backtest,
+)
+from uso_weekly.store import StateStore
+
+
+def _cl_bars():
+    # 16 synthetic daily bars ending Wed 2026-12-09 below Prev Fri 2026-12-04 ($83.07)
+    base = [
+        ("2026-11-18", 85.0, 87.5, 84.0, 86.0),
+        ("2026-11-19", 86.0, 88.0, 85.0, 87.0),
+        ("2026-11-20", 87.0, 89.0, 86.0, 88.0),
+        ("2026-11-23", 88.0, 88.5, 85.0, 85.5),
+        ("2026-11-24", 85.5, 87.0, 84.5, 86.5),
+        ("2026-11-25", 86.5, 88.5, 86.0, 87.5),
+        ("2026-11-27", 87.5, 88.0, 85.5, 86.0),
+        ("2026-11-30", 86.0, 87.0, 84.0, 85.0),
+        ("2026-12-01", 85.0, 87.5, 84.5, 87.0),
+        ("2026-12-02", 86.35, 88.09, 86.03, 87.44),
+        ("2026-12-03", 87.44, 87.54, 84.14, 84.36),
+        ("2026-12-04", 84.39, 84.58, 81.65, 83.07),
+        ("2026-12-07", 83.37, 84.86, 81.18, 81.23),
+        ("2026-12-08", 81.32, 82.65, 80.80, 82.28),
+    ]
+    return [DailyBar(d, o, h, l, c, 100000) for d, o, h, l, c in base]
+
+
+def test_futures_schedule_wed_close_vs_thu_open():
+    s1 = Settings(s2_entry_timing="wed_close", s2_exit_timing="thu_close", s2_exit_minutes_before_1700=15)
+    sch1 = futures_week_schedule(date(2026, 12, 9), s1)
+    assert sch1.eval_dt_et.date() == date(2026, 12, 9)
+    assert sch1.eval_dt_et.hour == 15 and sch1.eval_dt_et.minute == 55
+    assert sch1.exit_dt_et.date() == date(2026, 12, 10)
+    assert sch1.exit_dt_et.hour == 16 and sch1.exit_dt_et.minute == 45
+
+    s2 = Settings(s2_entry_timing="thu_open", s2_exit_timing="thu_close")
+    sch2 = futures_week_schedule(date(2026, 12, 9), s2)
+    assert sch2.eval_dt_et.date() == date(2026, 12, 10)
+    assert sch2.eval_dt_et.hour == 9 and sch2.eval_dt_et.minute == 30
+
+
+def test_build_futures_plan_atr_stop_and_mcl_sizing():
+    bars = _cl_bars()
+    atr_usd, atr_pct = compute_atr14(bars)
+    assert 2.0 < atr_usd < 4.5
+    s = Settings(s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0, s2_risk_fixed_usd=500.0)
+    sig, plan, sz = build_futures_plan(
+        bars=bars, live_price=82.50, contract_symbol="/MCLF27",
+        prev_fri_date=date(2026, 12, 4), settings=s,
+    )
+    assert sig.triggered is True
+    assert plan.multiplier == 100.0
+    assert plan.stop_price == pytest.approx(82.50 - plan.stop_distance_usd, abs=0.02)
+    assert sz.ok is True
+    assert sz.contracts == 1  # ~$280 risk per /MCL under $500 budget
+
+    # Switch to /CL ($1000/pt) under $500 budget -> budget too small, never round up!
+    s_cl = Settings(s2_symbol="/CL", s2_stop_mode="atr", s2_stop_atr_mult=1.0, s2_risk_fixed_usd=500.0)
+    _, _, sz_cl = build_futures_plan(
+        bars=bars, live_price=82.50, contract_symbol="/CLF27",
+        prev_fri_date=date(2026, 12, 4), settings=s_cl,
+    )
+    assert sz_cl.ok is False
+    assert sz_cl.contracts == 0
+
+
+def test_evaluate_futures_exit_stop_and_time():
+    thu_exit = datetime(2026, 12, 10, 16, 45, tzinfo=ET)
+    d_stop = evaluate_futures_exit(
+        entry_price=82.50, stop_price=79.10, take_profit_price=None,
+        contracts=1, multiplier=100.0, actual_max_risk_usd=340.0,
+        current_price=79.00, now_et=datetime(2026, 12, 10, 11, 0, tzinfo=ET),
+        exit_dt_et=thu_exit,
+    )
+    assert d_stop.should_exit is True and d_stop.reason == "STOP_LOSS"
+
+    d_time = evaluate_futures_exit(
+        entry_price=82.50, stop_price=79.10, take_profit_price=None,
+        contracts=1, multiplier=100.0, actual_max_risk_usd=340.0,
+        current_price=84.20, now_et=datetime(2026, 12, 10, 16, 46, tzinfo=ET),
+        exit_dt_et=thu_exit,
+    )
+    assert d_time.should_exit is True and d_time.reason == "FORCED_CLOSE"
+    assert d_time.current_pnl_usd == pytest.approx(170.0, abs=0.01)
+
+
+def test_run_futures_backtest_on_real_5y_cl_csv():
+    csv_file = Path.home() / "market-data" / "bars" / "CL_daily1_2021-12-01_2026-12-08.csv"
+    if not csv_file.exists():
+        pytest.skip("5Y CL CSV not present")
+    bars = load_daily_bars_csv(csv_file)
+    rep = run_futures_backtest(bars, Settings(s2_stop_mode="atr", s2_stop_atr_mult=1.0))
+    full = rep.windows[0]
+    assert full.trades >= 110
+    assert full.total_r > 10.0
+    assert full.win_rate_pct > 60.0
+
+
+class FakeDualBridge:
+    def health(self, account_hash="", *, s2_symbol="/MCL", tv_account=""):
+        return {
+            "gateway_url": "http://127.0.0.1:8791", "connected": True, "authorized": True,
+            "trading_enabled": True, "uso_whitelisted": True, "s2_whitelisted": True,
+            "futures_broker": "tradovate", "tradovate_authorized": True,
+            "tradovate_env": "demo", "tradovate_account": "DEMO1",
+            "account_hash": "ACC1", "account_nlv": 20000.0, "accounts": [], "error": None,
+        }
+
+    def fetch_daily_bars(self, symbol="USO"):
+        return _cl_bars()
+
+    def fetch_futures_quote(self, symbol):
+        return "/MCLF27", 82.50, 82.49, 82.51
+
+
+@pytest.mark.asyncio
+async def test_daemon_s2_paper_evaluate_enter_close(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    now = datetime(2026, 12, 9, 15, 56, tzinfo=ET)
+    dcfg = DaemonConfig(host="127.0.0.1", port=8795, token="s2tok")
+    s = Settings(mode="PAPER", s2_enabled=True, s2_symbol="/MCL", s2_risk_fixed_usd=500.0, desktop_notifications=False)
+    s.save()
+    daemon = UsoWeeklyDaemon(
+        settings=s, daemon_cfg=dcfg,
+        store=StateStore(tmp_path / "db.sqlite3"),
+        bridge=FakeDualBridge(), now_fn=lambda: now, sleep_fn=lambda _: None,
+    )
+    app = daemon.make_app()
+    headers = {"Authorization": "Bearer s2tok"}
+    async with TestClient(TestServer(app)) as client:
+        r_ev = await client.post("/actions/evaluate-now", headers=headers, json={"strategy": "s2"})
+        assert r_ev.status == 200
+        ev = (await r_ev.json())["data"]
+        assert ev["signal"]["triggered"] is True
+        assert ev["sizing"]["contracts"] == 1
+
+        r_en = await client.post("/actions/enter-now", headers=headers, json={"strategy": "s2", "plan_hash": ev["plan"]["plan_hash"]})
+        assert r_en.status == 200
+        assert (await r_en.json())["data"]["state"] == "OPEN"
+
+        r_cl = await client.post("/actions/close-now", headers=headers, json={"strategy": "s2"})
+        assert r_cl.status == 200
+        assert (await r_cl.json())["data"]["state"] == "CLOSED"
+
+        r_h = await client.get("/history?mode=PAPER&strategy=s2", headers=headers)
+        assert (await r_h.json())["data"]["closed_trades"] == 1
+    daemon.close()

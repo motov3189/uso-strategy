@@ -55,23 +55,31 @@ class DaemonClient:
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("PUT", "/settings", json_body=payload)
 
-    def history(self, mode: str) -> dict[str, Any]:
-        return self._request("GET", "/history", params={"mode": mode})
+    def history(self, mode: str, *, strategy: str = "all") -> dict[str, Any]:
+        return self._request("GET", "/history", params={"mode": mode, "strategy": strategy})
 
     def recent_events(self, limit: int = 120) -> list[dict[str, Any]]:
         return self._request("GET", "/events/recent", params={"limit": limit})
 
-    def evaluate_now(self) -> dict[str, Any]:
-        return self._request("POST", "/actions/evaluate-now")
+    def evaluate_now(self, *, strategy: str = "s1") -> dict[str, Any]:
+        return self._request("POST", "/actions/evaluate-now", json_body={"strategy": strategy})
 
     def preview(self) -> dict[str, Any]:
         return self._request("POST", "/actions/preview")
 
-    def enter_now(self, plan_hash: str | None = None) -> dict[str, Any]:
-        return self._request("POST", "/actions/enter-now", json_body={"plan_hash": plan_hash} if plan_hash else {})
+    def enter_now(self, plan_hash: str | None = None, *, strategy: str = "s1") -> dict[str, Any]:
+        body: dict[str, Any] = {"strategy": strategy}
+        if plan_hash:
+            body["plan_hash"] = plan_hash
+        return self._request("POST", "/actions/enter-now", json_body=body)
 
-    def close_now(self, cycle_id: int | None = None) -> dict[str, Any]:
-        return self._request("POST", "/actions/close-now", json_body={"cycle_id": cycle_id} if cycle_id else {})
+    def close_now(self, cycle_id: int | None = None, *, strategy: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if cycle_id is not None:
+            body["cycle_id"] = cycle_id
+        if strategy:
+            body["strategy"] = strategy
+        return self._request("POST", "/actions/close-now", json_body=body)
 
     def pause(self) -> dict[str, Any]:
         return self._request("POST", "/actions/pause")
@@ -79,8 +87,16 @@ class DaemonClient:
     def resume(self) -> dict[str, Any]:
         return self._request("POST", "/actions/resume")
 
-    def run_backtest(self, settings_override: dict[str, Any], *, iv_hv_multiplier: float = 1.10, hold_spread_to_expiry: bool = True) -> dict[str, Any]:
+    def run_backtest(
+        self,
+        settings_override: dict[str, Any],
+        *,
+        strategy: str = "s1",
+        iv_hv_multiplier: float = 1.10,
+        hold_spread_to_expiry: bool = True,
+    ) -> dict[str, Any]:
         return self._request("POST", "/actions/backtest", json_body={
+            "strategy": strategy,
             "settings": settings_override,
             "iv_hv_multiplier": iv_hv_multiplier,
             "hold_spread_to_expiry": hold_spread_to_expiry,

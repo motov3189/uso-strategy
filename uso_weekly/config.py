@@ -13,6 +13,11 @@ STRATEGY_TYPES = ("bull_put_spread", "long_call")
 EXPIRY_CHOICES = ("this_friday", "next_friday")
 STRIKE_MODES = ("pct_offset", "delta")
 RISK_MODES = ("fixed_usd", "pct_equity")
+FUTURES_SYMBOLS = ("/MCL", "/CL")
+FUTURES_ENTRY_TIMINGS = ("wed_close", "thu_open")
+FUTURES_EXIT_TIMINGS = ("thu_close", "fri_close")
+FUTURES_STOP_MODES = ("atr", "pct", "none")
+FUTURES_ORDER_TYPES = ("Limit", "Market")
 
 
 def config_dir() -> Path:
@@ -99,14 +104,15 @@ class DaemonConfig:
 
 @dataclass
 class Settings:
-    # 运行与安全
+    # 运行与安全（公共）
     mode: str = "DRY_RUN"
     paused: bool = False
     account_hash: str = ""
     max_consecutive_losses: int = 3
     desktop_notifications: bool = True
 
-    # 信号与时间
+    # 策略 1：USO 期权开关与信号
+    s1_enabled: bool = True
     require_wed_below_prev_fri: bool = True
     eval_minutes_before_close: int = 15
     skip_friday_holiday_spread: bool = True
@@ -150,6 +156,22 @@ class Settings:
     exit_max_chase_usd: float = 0.15
     monitor_interval_sec: int = 30
 
+    # 策略 2：原油期货多头（/MCL 或 /CL，经 Tradovate 执行）
+    s2_enabled: bool = False
+    s2_symbol: str = "/MCL"
+    s2_require_wed_below_prev_fri: bool = True
+    s2_entry_timing: str = "wed_close"         # wed_close (16:00 ET) | thu_open (09:30 ET)
+    s2_exit_timing: str = "thu_close"          # thu_close (16:45 ET) | fri_close (16:45 ET)
+    s2_exit_minutes_before_1700: int = 15      # 默认 16:45 ET 收盘前平仓
+    s2_stop_mode: str = "atr"                  # atr | pct | none
+    s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 宽灾难止损
+    s2_stop_pct: float = 2.5                   # 固定百分比止损
+    s2_take_profit_r: float = 0.0              # 可选止盈 R（0=关闭，吃到收盘）
+    s2_order_type: str = "Limit"               # Limit | Market
+    s2_risk_fixed_usd: float = 500.0           # 策略 2 独立 1R 风险预算 ($)
+    s2_max_contracts: int = 5                  # 策略 2 单笔手数硬上限
+    s2_tradovate_account: str = ""             # 留空自动取网关唯一 Tradovate 账户
+
     @staticmethod
     def path() -> Path:
         return config_dir() / "settings.json"
@@ -161,6 +183,7 @@ class Settings:
         self.max_consecutive_losses = int(self.max_consecutive_losses)
         self.desktop_notifications = bool(self.desktop_notifications)
 
+        self.s1_enabled = bool(self.s1_enabled)
         self.require_wed_below_prev_fri = bool(self.require_wed_below_prev_fri)
         self.eval_minutes_before_close = int(self.eval_minutes_before_close)
         self.skip_friday_holiday_spread = bool(self.skip_friday_holiday_spread)
@@ -199,6 +222,24 @@ class Settings:
         self.call_exit_minutes_before_close = int(self.call_exit_minutes_before_close)
         self.exit_max_chase_usd = float(self.exit_max_chase_usd)
         self.monitor_interval_sec = int(self.monitor_interval_sec)
+
+        self.s2_enabled = bool(self.s2_enabled)
+        self.s2_symbol = str(self.s2_symbol or "/MCL").strip().upper()
+        if not self.s2_symbol.startswith("/"):
+            self.s2_symbol = "/" + self.s2_symbol
+        self.s2_require_wed_below_prev_fri = bool(self.s2_require_wed_below_prev_fri)
+        self.s2_entry_timing = str(self.s2_entry_timing or "wed_close").strip().lower()
+        self.s2_exit_timing = str(self.s2_exit_timing or "thu_close").strip().lower()
+        self.s2_exit_minutes_before_1700 = int(self.s2_exit_minutes_before_1700)
+        self.s2_stop_mode = str(self.s2_stop_mode or "atr").strip().lower()
+        self.s2_stop_atr_mult = float(self.s2_stop_atr_mult)
+        self.s2_stop_pct = float(self.s2_stop_pct)
+        self.s2_take_profit_r = float(self.s2_take_profit_r)
+        raw_ot = str(self.s2_order_type or "Limit").strip().upper()
+        self.s2_order_type = "Market" if raw_ot == "MARKET" else "Limit"
+        self.s2_risk_fixed_usd = float(self.s2_risk_fixed_usd)
+        self.s2_max_contracts = int(self.s2_max_contracts)
+        self.s2_tradovate_account = str(self.s2_tradovate_account or "").strip()
 
     def validate(self) -> None:
         self.normalize()
@@ -266,6 +307,28 @@ class Settings:
             raise ValueError("强平最大追价须在 $0.01–$2.00 之间。")
         if not (10 <= self.monitor_interval_sec <= 300):
             raise ValueError("持仓监控间隔须在 10–300 秒之间。")
+        if self.s2_symbol not in FUTURES_SYMBOLS:
+            raise ValueError(f"策略 2 期货标的仅支持 {' / '.join(FUTURES_SYMBOLS)}")
+        if self.s2_entry_timing not in FUTURES_ENTRY_TIMINGS:
+            raise ValueError(f"策略 2 入场时机仅支持 {' / '.join(FUTURES_ENTRY_TIMINGS)}")
+        if self.s2_exit_timing not in FUTURES_EXIT_TIMINGS:
+            raise ValueError(f"策略 2 离场时机仅支持 {' / '.join(FUTURES_EXIT_TIMINGS)}")
+        if not (5 <= self.s2_exit_minutes_before_1700 <= 180):
+            raise ValueError("策略 2 收盘提前平仓分钟数须在 5–180 之间。")
+        if self.s2_stop_mode not in FUTURES_STOP_MODES:
+            raise ValueError(f"策略 2 止损模式仅支持 {' / '.join(FUTURES_STOP_MODES)}")
+        if not (0.25 <= self.s2_stop_atr_mult <= 3.0):
+            raise ValueError("策略 2 ATR 止损倍数须在 0.25–3.0 之间。")
+        if not (0.5 <= self.s2_stop_pct <= 15.0):
+            raise ValueError("策略 2 百分比止损须在 0.5%–15% 之间。")
+        if not (0.0 <= self.s2_take_profit_r <= 10.0):
+            raise ValueError("策略 2 止盈目标 R 须在 0–10 之间。")
+        if self.s2_order_type not in FUTURES_ORDER_TYPES:
+            raise ValueError(f"策略 2 委托类型仅支持 {' / '.join(FUTURES_ORDER_TYPES)}")
+        if not (100.0 <= self.s2_risk_fixed_usd <= 500_000.0):
+            raise ValueError("策略 2 固定风险预算须在 $100–$500,000 之间。")
+        if not (1 <= self.s2_max_contracts <= 50):
+            raise ValueError("策略 2 单笔手数上限须在 1–50 之间。")
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -786,3 +786,266 @@ def run_backtest(
         windows=windows,
         equity_curve=curve,
     )
+
+
+# ── Strategy 2: Crude Oil Futures (/MCL or /CL) Pure Engine & 5Y Backtest ──
+
+FUTURES_MULTIPLIERS: dict[str, float] = {
+    "/MCL": 100.0,
+    "/CL": 1000.0,
+}
+
+
+@dataclass(frozen=True)
+class FuturesPlan:
+    symbol: str                  # "/MCL" or "/CL"
+    contract_symbol: str         # resolved front-month e.g. "/MCLF27" or "MCLF7"
+    multiplier: float            # 100.0 for /MCL, 1000.0 for /CL
+    entry_price: float
+    atr14_usd: float
+    atr14_pct: float
+    stop_mode: str               # atr | pct | none
+    stop_price: float | None
+    stop_distance_usd: float     # per-barrel distance used for 1R risk sizing
+    take_profit_price: float | None
+    max_risk_per_contract: float
+    plan_hash: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def compute_atr14(bars: Sequence[DailyBar]) -> tuple[float, float]:
+    """Return (atr14_usd, atr14_pct) computed strictly from completed daily bars."""
+    if not bars:
+        raise ValueError("缺少期货日线数据，无法计算 ATR(14)。")
+    trs: list[float] = []
+    for i, b in enumerate(bars):
+        if i == 0:
+            trs.append(b.high - b.low)
+        else:
+            pc = bars[i - 1].close
+            trs.append(max(b.high - b.low, abs(b.high - pc), abs(b.low - pc)))
+    window = trs[-14:] if len(trs) >= 14 else trs
+    atr_usd = round(sum(window) / len(window), 4)
+    ref_close = bars[-1].close
+    atr_pct = round((atr_usd / ref_close) * 100.0, 4) if ref_close > 0 else 0.0
+    return atr_usd, atr_pct
+
+
+def build_futures_plan(
+    *,
+    bars: Sequence[DailyBar],
+    live_price: float,
+    contract_symbol: str,
+    prev_fri_date: date,
+    settings: Settings,
+) -> tuple[SignalDecision, FuturesPlan, SizingResult]:
+    """Evaluate Strategy 2 signal, ATR/Pct stop, and 1R futures contract sizing."""
+    sig_settings = Settings(require_wed_below_prev_fri=settings.s2_require_wed_below_prev_fri)
+    sig = evaluate_signal(bars, live_price, prev_fri_date, sig_settings)
+    atr_usd, atr_pct = compute_atr14(bars)
+    mult = FUTURES_MULTIPLIERS.get(settings.s2_symbol, 100.0)
+
+    if settings.s2_stop_mode == "atr":
+        stop_dist = max(0.05, round(atr_usd * settings.s2_stop_atr_mult, 2))
+        stop_px = round(live_price - stop_dist, 2)
+    elif settings.s2_stop_mode == "pct":
+        stop_dist = max(0.05, round(live_price * (settings.s2_stop_pct / 100.0), 2))
+        stop_px = round(live_price - stop_dist, 2)
+    else:
+        # "none": pure time exit; still size using 1.0*ATR14 as conservative 1R risk unit
+        stop_dist = max(0.05, round(atr_usd, 2))
+        stop_px = None
+
+    tp_px = (
+        round(live_price + stop_dist * settings.s2_take_profit_r, 2)
+        if settings.s2_take_profit_r > 0 else None
+    )
+    risk_per_contract = round(stop_dist * mult, 2)
+    h = _plan_hash({
+        "t": "futures_long", "sym": settings.s2_symbol, "c": contract_symbol,
+        "px": round(live_price, 2), "sl": stop_px,
+    })
+    plan = FuturesPlan(
+        symbol=settings.s2_symbol,
+        contract_symbol=contract_symbol or settings.s2_symbol,
+        multiplier=mult,
+        entry_price=round(live_price, 2),
+        atr14_usd=round(atr_usd, 2),
+        atr14_pct=round(atr_pct, 2),
+        stop_mode=settings.s2_stop_mode,
+        stop_price=stop_px,
+        stop_distance_usd=stop_dist,
+        take_profit_price=tp_px,
+        max_risk_per_contract=risk_per_contract,
+        plan_hash=h,
+    )
+
+    budget = round(settings.s2_risk_fixed_usd, 2)
+    raw_qty = math.floor(budget / risk_per_contract) if risk_per_contract > 0 else 0
+    qty = min(settings.s2_max_contracts, raw_qty)
+    if qty < 1:
+        sizing = SizingResult(
+            False, 0, budget, 0.0, "SKIPPED_BUDGET_TOO_SMALL",
+            f"策略 2 预算 ${budget:.2f} 不足以开 1 手 {settings.s2_symbol}（单手 1R 风险 ${risk_per_contract:.2f}）。",
+        )
+    else:
+        sizing = SizingResult(True, qty, budget, round(qty * risk_per_contract, 2), None, "OK")
+    return sig, plan, sizing
+
+
+def evaluate_futures_exit(
+    *,
+    entry_price: float,
+    stop_price: float | None,
+    take_profit_price: float | None,
+    contracts: int,
+    multiplier: float,
+    actual_max_risk_usd: float,
+    current_price: float,
+    now_et: datetime,
+    exit_dt_et: datetime | None,
+) -> ExitDecision:
+    """Evaluate Strategy 2 futures exit: scheduled close, protective stop, or optional take-profit."""
+    dt = now_et.astimezone(ET)
+    pnl_usd = round((current_price - entry_price) * multiplier * contracts, 2)
+    pnl_r = round(pnl_usd / actual_max_risk_usd, 4) if actual_max_risk_usd > 0 else 0.0
+
+    if exit_dt_et is not None and dt >= exit_dt_et:
+        return ExitDecision(
+            should_exit=True, reason="FORCED_CLOSE", forced=True,
+            use_single_leg_fallback=False, current_mark=current_price,
+            current_pnl_usd=pnl_usd, current_pnl_r=pnl_r,
+            profit_captured_pct=None, detail="到达期货预定收盘平仓时间。",
+        )
+    if stop_price is not None and current_price <= stop_price:
+        return ExitDecision(
+            should_exit=True, reason="STOP_LOSS", forced=True,
+            use_single_leg_fallback=False, current_mark=current_price,
+            current_pnl_usd=pnl_usd, current_pnl_r=pnl_r,
+            profit_captured_pct=None, detail=f"触及保护止损价 ${stop_price:.2f}。",
+        )
+    if take_profit_price is not None and current_price >= take_profit_price:
+        return ExitDecision(
+            should_exit=True, reason="PROFIT_TAKE", forced=False,
+            use_single_leg_fallback=False, current_mark=current_price,
+            current_pnl_usd=pnl_usd, current_pnl_r=pnl_r,
+            profit_captured_pct=None, detail=f"触及止盈目标价 ${take_profit_price:.2f}。",
+        )
+    return ExitDecision(
+        should_exit=False, reason=None, forced=False,
+        use_single_leg_fallback=False, current_mark=current_price,
+        current_pnl_usd=pnl_usd, current_pnl_r=pnl_r,
+        profit_captured_pct=None, detail="期货持仓监控中。",
+    )
+
+
+def discover_cl_csv(market_data_dir: Path | None = None) -> Path | None:
+    """Find the longest CL daily CSV archive in ``~/market-data/bars/``."""
+    base = (market_data_dir or (Path.home() / "market-data")) / "bars"
+    if not base.exists():
+        return None
+    candidates = sorted(base.glob("CL_daily1_*.csv"), key=lambda p: p.stat().st_size, reverse=True)
+    return candidates[0] if candidates else None
+
+
+def run_futures_backtest(
+    bars: Sequence[DailyBar],
+    settings: Settings,
+    *,
+    csv_path: str = "",
+) -> BacktestReport:
+    """Run 5Y daily-bar backtest for Strategy 2 (Crude Oil Futures /MCL or /CL)."""
+    if len(bars) < 20:
+        raise ValueError("原油期货日线不足 20 根，无法回测。")
+    slip_pct = 0.05  # conservative 4 ticks round-trip
+    by_date = {b.date: idx for idx, b in enumerate(bars)}
+    sig_settings = Settings(require_wed_below_prev_fri=settings.s2_require_wed_below_prev_fri)
+    trade_r: list[tuple[str, float]] = []
+
+    for i in range(15, len(bars)):
+        d_thu = date.fromisoformat(bars[i].date)
+        if d_thu.weekday() != 3:
+            continue
+        iy, iw = d_thu.isocalendar()[:2]
+        wk_pre = [
+            j for j in range(max(0, i - 4), i)
+            if date.fromisoformat(bars[j].date).isocalendar()[:2] == (iy, iw)
+            and date.fromisoformat(bars[j].date).weekday() < 3
+        ]
+        if not wk_pre or wk_pre[0] == 0:
+            continue
+        wed_idx = wk_pre[-1]
+        if date.fromisoformat(bars[wed_idx].date).weekday() != 2:
+            continue
+        prev_fri_d = date.fromisoformat(bars[wk_pre[0] - 1].date)
+        sig = evaluate_signal(bars[: wed_idx + 1], bars[wed_idx].close, prev_fri_d, sig_settings)
+        if not sig.triggered:
+            continue
+
+        atr_usd, _ = compute_atr14(bars[: wed_idx + 1])
+        thu = bars[i]
+        entry_px = thu.open
+        if settings.s2_stop_mode == "atr":
+            stop_dist = max(0.05, atr_usd * settings.s2_stop_atr_mult)
+            stop_px = entry_px - stop_dist
+        elif settings.s2_stop_mode == "pct":
+            stop_dist = max(0.05, entry_px * (settings.s2_stop_pct / 100.0))
+            stop_px = entry_px - stop_dist
+        else:
+            stop_dist = max(0.05, atr_usd)
+            stop_px = None
+
+        tp_px = (entry_px + stop_dist * settings.s2_take_profit_r) if settings.s2_take_profit_r > 0 else None
+        risk_pct = (stop_dist / entry_px) * 100.0
+
+        # Evaluate Thursday (and optionally Friday)
+        exit_bar = thu
+        stopped = False
+        took_tp = False
+        if stop_px is not None and thu.low <= stop_px:
+            stopped = True
+        elif tp_px is not None and thu.high >= tp_px:
+            took_tp = True
+        elif settings.s2_exit_timing == "fri_close":
+            fri_idx = by_date.get((d_thu + timedelta(days=1)).isoformat())
+            if fri_idx is not None:
+                fri = bars[fri_idx]
+                exit_bar = fri
+                if stop_px is not None and fri.low <= stop_px:
+                    stopped = True
+                elif tp_px is not None and fri.high >= tp_px:
+                    took_tp = True
+
+        if stopped:
+            ret_pct = -risk_pct - slip_pct
+        elif took_tp:
+            ret_pct = risk_pct * settings.s2_take_profit_r - slip_pct
+        else:
+            ret_pct = ((exit_bar.close - entry_px) / entry_px) * 100.0 - slip_pct
+        trade_r.append((exit_bar.date, ret_pct / risk_pct))
+
+    end_d = date.fromisoformat(bars[-1].date)
+    two_yr_cutoff = (end_d - timedelta(days=730)).isoformat()
+    windows = [
+        _summarize_r("全区间", trade_r),
+        _summarize_r("近 2 年", [(d, r) for d, r in trade_r if d >= two_yr_cutoff]),
+        _summarize_r("2025（逆风年）", [(d, r) for d, r in trade_r if d.startswith("2025-")]),
+        _summarize_r("2026（顺风年）", [(d, r) for d, r in trade_r if d.startswith("2026-")]),
+    ]
+    curve: list[tuple[str, float]] = []
+    acc = 0.0
+    for d, r in trade_r:
+        acc += r
+        curve.append((d, round(acc, 4)))
+
+    return BacktestReport(
+        csv_path=csv_path,
+        date_range=f"{bars[0].date} ~ {bars[-1].date}",
+        iv_hv_multiplier=1.0,
+        hold_spread_to_expiry=(settings.s2_exit_timing == "fri_close"),
+        strategy_type=f"futures_{settings.s2_symbol}_{settings.s2_stop_mode}",
+        windows=windows,
+        equity_curve=curve,
+    )

@@ -18,7 +18,7 @@ class SettingsPanel(Gtk.ScrolledWindow):
         self,
         *,
         on_save: Callable[[dict[str, Any]], None],
-        on_backtest: Callable[[dict[str, Any], float, bool], None],
+        on_backtest: Callable[[dict[str, Any], str, float, bool], None],
     ):
         super().__init__()
         self.set_vexpand(True)
@@ -43,21 +43,24 @@ class SettingsPanel(Gtk.ScrolledWindow):
 
         btn_reset = Gtk.Button(label="恢复默认")
         btn_reset.connect("clicked", lambda *_: self.load_values(Settings().to_dict()))
-        btn_bt = Gtk.Button(label="用当前参数跑 5 年回测")
-        btn_bt.connect("clicked", self._handle_backtest)
+        btn_bt1 = Gtk.Button(label="回测策略1(期权5年)")
+        btn_bt1.connect("clicked", lambda *_: self._handle_backtest("s1"))
+        btn_bt2 = Gtk.Button(label="回测策略2(期货5年)")
+        btn_bt2.connect("clicked", lambda *_: self._handle_backtest("s2"))
         btn_save = Gtk.Button(label="保存并热生效")
         btn_save.add_css_class("suggested-action")
         btn_save.connect("clicked", self._handle_save)
 
         bar.append(self._status_lbl)
         bar.append(btn_reset)
-        bar.append(btn_bt)
+        bar.append(btn_bt1)
+        bar.append(btn_bt2)
         bar.append(btn_save)
         root.append(bar)
 
-        # Backtest quick options strip
+        # Backtest quick options strip (for Strategy 1 options BS)
         bt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        bt_row.append(Gtk.Label(label="回测选项：IV/HV 倍率"))
+        bt_row.append(Gtk.Label(label="策略 1 回测选项：IV/HV 倍率"))
         self._bt_iv_spin = Gtk.SpinButton.new_with_range(0.80, 1.50, 0.05)
         self._bt_iv_spin.set_digits(2)
         self._bt_iv_spin.set_value(1.10)
@@ -67,16 +70,21 @@ class SettingsPanel(Gtk.ScrolledWindow):
         bt_row.append(self._bt_hold_fri)
         root.append(bt_row)
 
-        # 5 organized parameter sections
-        g1 = self._section(root, "1. 信号规则与安全控制")
-        self._add_switch(g1, 0, "require_wed_below_prev_fri", "启用前置过滤（周三价格 < 上周五收盘）")
-        self._add_spin(g1, 1, "eval_minutes_before_close", "周三评估提前分钟数（收盘前）", 5, 180, 1, 0)
-        self._add_switch(g1, 2, "skip_friday_holiday_spread", "周五休市周自动跳过 Bull Put Spread")
-        self._add_spin(g1, 3, "max_consecutive_losses", "连亏熔断暂停次数（0 = 关闭）", 0, 50, 1, 0)
-        self._add_entry(g1, 4, "account_hash", "Schwab 账户 Hash（留空自动取唯一账户）")
-        self._add_switch(g1, 5, "desktop_notifications", "启用系统桌面通知提醒")
+        # Public safety & accounts
+        g0 = self._section(root, "公共安全与账户设置")
+        self._add_spin(g0, 0, "max_consecutive_losses", "连亏熔断暂停次数（0 = 关闭）", 0, 50, 1, 0)
+        self._add_entry(g0, 1, "account_hash", "Schwab 账户号（留空自动取唯一账户）")
+        self._add_entry(g0, 2, "s2_tradovate_account", "Tradovate 账户名（留空自动取网关唯一账户）")
+        self._add_switch(g0, 3, "desktop_notifications", "启用系统桌面通知提醒")
 
-        g2 = self._section(root, "2. 策略类型与期权选腿")
+        # Strategy 1: USO Options
+        g1 = self._section(root, "策略 1（USO 期权）· 启用开关与信号")
+        self._add_switch(g1, 0, "s1_enabled", "启用策略 1 自动调度（USO 期权）")
+        self._add_switch(g1, 1, "require_wed_below_prev_fri", "启用前置过滤（周三价格 < 上周五收盘）")
+        self._add_spin(g1, 2, "eval_minutes_before_close", "周三评估提前分钟数（收盘前）", 5, 180, 1, 0)
+        self._add_switch(g1, 3, "skip_friday_holiday_spread", "周五休市周自动跳过 Bull Put Spread")
+
+        g2 = self._section(root, "策略 1（USO 期权）· 类型与选腿（默认 Delta 0.35 / 0.15）")
         self._add_dropdown(g2, 0, "strategy_type", "策略类型", [
             ("bull_put_spread", "Bull Put Spread（卖虚值看跌价差 · 推荐）"),
             ("long_call", "Long Call（买看涨期权 · 周四尾盘平）"),
@@ -126,6 +134,38 @@ class SettingsPanel(Gtk.ScrolledWindow):
         self._add_spin(g5, 9, "call_exit_minutes_before_close", "Call 周四强平提前分钟数", 5, 180, 1, 0)
         self._add_spin(g5, 10, "exit_max_chase_usd", "强平最大追价 ($)", 0.01, 2.00, 0.01, 2)
         self._add_spin(g5, 11, "monitor_interval_sec", "盘中盯市刷新间隔 (秒)", 10, 300, 5, 0)
+
+        # Strategy 2: Crude Oil Futures (/MCL or /CL via Tradovate)
+        g6 = self._section(root, "策略 2（原油期货多头 · Tradovate）· 完整可调参数")
+        self._add_switch(g6, 0, "s2_enabled", "启用策略 2 自动调度（原油期货多头）")
+        self._add_dropdown(g6, 1, "s2_symbol", "期货合约标的", [
+            ("/MCL", "/MCL 微型原油（100桶 · $100/点 · 推荐）"),
+            ("/CL", "/CL 标准原油（1000桶 · $1000/点）"),
+        ])
+        self._add_switch(g6, 2, "s2_require_wed_below_prev_fri", "启用前置过滤（/CL 周三价 < 上周五收盘）")
+        self._add_dropdown(g6, 3, "s2_entry_timing", "入场时间窗口", [
+            ("wed_close", "周三美东 15:55~16:00（推荐 · 吃满隔夜+周四）"),
+            ("thu_open", "周四美东 09:30（只做美股日盘）"),
+        ])
+        self._add_dropdown(g6, 4, "s2_exit_timing", "时间离场窗口", [
+            ("thu_close", "周四收盘前平仓（推荐 · 16:45 ET）"),
+            ("fri_close", "周五收盘前平仓（16:45 ET）"),
+        ])
+        self._add_spin(g6, 5, "s2_exit_minutes_before_1700", "收盘前提前平仓分钟数（17:00 ET 前）", 5, 180, 1, 0)
+        self._add_dropdown(g6, 6, "s2_stop_mode", "保护止损模式", [
+            ("atr", "宽灾难止损 -k × ATR(14)（推荐 · 防洗盘）"),
+            ("pct", "固定百分比止损 (%)"),
+            ("none", "无硬止损（纯时间离场，仍按 1×ATR 算仓）"),
+        ])
+        self._add_spin(g6, 7, "s2_stop_atr_mult", "ATR(14) 止损倍数（推荐 1.0）", 0.25, 3.0, 0.05, 2)
+        self._add_spin(g6, 8, "s2_stop_pct", "固定百分比止损 (%)", 0.5, 15.0, 0.25, 2)
+        self._add_spin(g6, 9, "s2_take_profit_r", "可选止盈目标 R（0 = 关闭，拿到收盘）", 0.0, 10.0, 0.25, 2)
+        self._add_dropdown(g6, 10, "s2_order_type", "开仓委托类型", [
+            ("Limit", "Limit 限价单"),
+            ("Market", "Market 市价单"),
+        ])
+        self._add_spin(g6, 11, "s2_risk_fixed_usd", "策略 2 单笔 1R 风险预算 ($)", 100.0, 500000.0, 50.0, 0)
+        self._add_spin(g6, 12, "s2_max_contracts", "策略 2 单笔手数硬上限", 1, 50, 1, 0)
 
     def _section(self, parent: Gtk.Box, title: str) -> Gtk.Grid:
         frame = Gtk.Frame()
@@ -226,6 +266,6 @@ class SettingsPanel(Gtk.ScrolledWindow):
         vals = self.collect_values()
         self._on_save(vals)
 
-    def _handle_backtest(self, *_args) -> None:
+    def _handle_backtest(self, strategy: str = "s1") -> None:
         vals = self.collect_values()
-        self._on_backtest(vals, round(self._bt_iv_spin.get_value(), 2), self._bt_hold_fri.get_active())
+        self._on_backtest(vals, strategy, round(self._bt_iv_spin.get_value(), 2), self._bt_hold_fri.get_active())

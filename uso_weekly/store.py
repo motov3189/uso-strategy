@@ -118,6 +118,18 @@ class StateStore:
                     detail_json TEXT
                 );
             """)
+            # Idempotent column migrations for Strategy 2 futures fields
+            existing_cols = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(week_cycles)").fetchall()
+            }
+            for col_name, col_def in (
+                ("stop_price", "REAL"),
+                ("take_profit_price", "REAL"),
+                ("stop_order_id", "TEXT"),
+                ("multiplier", "REAL DEFAULT 100.0"),
+            ):
+                if col_name not in existing_cols:
+                    self._conn.execute(f"ALTER TABLE week_cycles ADD COLUMN {col_name} {col_def}")
             self._conn.commit()
 
     def get_cycle(self, iso_year: int, iso_week: int, mode: str, symbol: str = SYMBOL) -> dict[str, Any] | None:
@@ -308,13 +320,19 @@ class StateStore:
                 break
         return count
 
-    def history_summary(self, mode: str) -> dict[str, Any]:
+    def history_summary(self, mode: str, *, strategy_filter: str = "all") -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM week_cycles WHERE mode=? ORDER BY iso_year DESC, iso_week DESC",
                 (mode.upper(),),
             ).fetchall()
             cycles = [dict(r) for r in rows]
+
+        sf = (strategy_filter or "all").lower()
+        if sf == "s1":
+            cycles = [c for c in cycles if c.get("strategy_type") != "futures_long"]
+        elif sf == "s2":
+            cycles = [c for c in cycles if c.get("strategy_type") == "futures_long"]
 
         closed = [
             c for c in reversed(cycles)

@@ -242,3 +242,60 @@ def week_schedule(ref_date: date, settings: Settings) -> WeekSchedule:
         target_expiry_date=target_exp,
         skip_reason=skip_reason,
     )
+
+
+def futures_week_schedule(ref_date: date, settings: Settings) -> WeekSchedule:
+    """Compute exact ET schedule for Strategy 2 (Crude Oil Futures /MCL or /CL)."""
+    monday = ref_date - timedelta(days=ref_date.weekday())
+    wed = monday + timedelta(days=2)
+    thu = monday + timedelta(days=3)
+    fri = monday + timedelta(days=4)
+    iso_year, iso_week, _ = wed.isocalendar()
+    prev_fri = prev_week_last_trading_day(ref_date)
+
+    wed_close = session_close_et(wed)
+    thu_close = session_close_et(thu)
+    fri_close = session_close_et(fri)
+
+    skip_reason: str | None = None
+    if wed_close is None:
+        skip_reason = "SKIPPED_HOLIDAY_WED"
+    elif thu_close is None:
+        skip_reason = "SKIPPED_HOLIDAY_THU"
+
+    # Entry window: wed_close (Wed 15:55-16:00 ET, half-day 12:55 ET) or thu_open (Thu 09:30 ET)
+    if settings.s2_entry_timing == "thu_open":
+        eval_dt = datetime.combine(thu, time(9, 30), tzinfo=ET) if thu_close is not None else None
+        entry_end = datetime.combine(thu, time(10, 0), tzinfo=ET) if thu_close is not None else None
+    else:
+        eval_dt = (wed_close - timedelta(minutes=5)) if wed_close is not None else None
+        entry_end = (wed_close + timedelta(minutes=10)) if wed_close is not None else None
+
+    # Exit window: thu_close (Thu 17:00 - N min, half-day 13:00 - N min) or fri_close
+    if settings.s2_exit_timing == "fri_close" and fri_close is not None:
+        base_close = datetime.combine(fri, time(13, 0) if fri in nyse_early_closes(fri.year) else time(17, 0), tzinfo=ET)
+    elif thu_close is not None:
+        base_close = datetime.combine(thu, time(13, 0) if thu in nyse_early_closes(thu.year) else time(17, 0), tzinfo=ET)
+    else:
+        base_close = None
+
+    exit_dt = (
+        base_close - timedelta(minutes=settings.s2_exit_minutes_before_1700)
+        if base_close is not None else None
+    )
+
+    return WeekSchedule(
+        iso_year=iso_year,
+        iso_week=iso_week,
+        prev_fri_date=prev_fri,
+        mon_date=monday,
+        wed_date=wed,
+        thu_date=thu,
+        fri_date=fri,
+        eval_dt_et=eval_dt,
+        wed_close_et=entry_end,
+        exit_dt_et=exit_dt,
+        exit_session_close_et=base_close,
+        target_expiry_date=thu,
+        skip_reason=skip_reason,
+    )

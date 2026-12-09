@@ -15,18 +15,23 @@ from typing import Any, Callable
 from aiohttp import web
 
 from . import SYMBOL, __version__
-from .calendar import ET, WeekSchedule, is_regular_market_open, week_schedule
+from .calendar import ET, WeekSchedule, futures_week_schedule, is_regular_market_open, week_schedule
 from .config import DaemonConfig, Settings
 from .engine import (
     ContractPlan,
+    FuturesPlan,
     SignalDecision,
     SizingResult,
+    build_futures_plan,
     compute_sizing,
+    discover_cl_csv,
     discover_uso_csv,
     evaluate_exit,
+    evaluate_futures_exit,
     evaluate_signal,
     load_daily_bars_csv,
     run_backtest,
+    run_futures_backtest,
     select_contracts,
 )
 from .executor import GatewayBridge, OrderExecutor
@@ -69,6 +74,11 @@ class UsoWeeklyDaemon:
         self._last_eval_plan: ContractPlan | None = None
         self._last_eval_sizing: SizingResult | None = None
         self._last_eval_signal: SignalDecision | None = None
+        self._last_eval_s2: dict[str, Any] | None = None
+        self._last_eval_s2_ts: float = 0.0
+        self._last_eval_s2_plan: FuturesPlan | None = None
+        self._last_eval_s2_sizing: SizingResult | None = None
+        self._last_eval_s2_signal: SignalDecision | None = None
         self._last_mtm: dict[int, dict[str, Any]] = {}
         self._close_cooldown_until: dict[int, float] = {}
         self._no_retroactive_live_weeks: set[str] = set()
@@ -102,7 +112,14 @@ class UsoWeeklyDaemon:
         now_m = time.monotonic()
         if not force and self._cached_health is not None and (now_m - self._cached_health_ts) < 10.0:
             return self._cached_health
-        h = self.bridge.health(self.settings.account_hash)
+        try:
+            h = self.bridge.health(
+                self.settings.account_hash,
+                s2_symbol=self.settings.s2_symbol,
+                tv_account=self.settings.s2_tradovate_account,
+            )
+        except TypeError:
+            h = self.bridge.health(self.settings.account_hash)
         self._cached_health = h
         self._cached_health_ts = now_m
         return h
@@ -160,6 +177,128 @@ class UsoWeeklyDaemon:
             self.store.save_snapshot("evaluation", eval_payload)
         self._broadcast({"type": "state_changed"})
         return eval_payload
+
+    def evaluate_s2_sync(self, *, record_snapshot: bool = True) -> dict[str, Any]:
+        """Pull live /CL daily bars & live /MCL(/CL) quote and evaluate Strategy 2."""
+        now_et = self._now().astimezone(ET)
+        sched = futures_week_schedule(now_et.date(), self.settings)
+        self._get_health(force=False)
+        bars = self.bridge.fetch_daily_bars("/CL")
+        resolved_sym, spot, bid, ask = self.bridge.fetch_futures_quote(self.settings.s2_symbol)
+        sig, plan, sizing = build_futures_plan(
+            bars=bars, live_price=spot, contract_symbol=resolved_sym,
+            prev_fri_date=sched.prev_fri_date, settings=self.settings,
+        )
+        payload: dict[str, Any] = {
+            "strategy": "s2",
+            "evaluated_at": now_et.isoformat(timespec="seconds"),
+            "week_key": sched.week_key,
+            "schedule_skip_reason": sched.skip_reason,
+            "symbol": self.settings.s2_symbol,
+            "contract_symbol": resolved_sym,
+            "spot": spot,
+            "bid": bid,
+            "ask": ask,
+            "signal": asdict(sig),
+            "plan": plan.to_dict(),
+            "sizing": asdict(sizing),
+        }
+        self._last_eval_s2 = payload
+        self._last_eval_s2_ts = time.monotonic()
+        self._last_eval_s2_plan = plan
+        self._last_eval_s2_sizing = sizing
+        self._last_eval_s2_signal = sig
+        if record_snapshot:
+            self.store.save_snapshot("s2_evaluation", payload)
+        self._broadcast({"type": "state_changed"})
+        return payload
+
+    def execute_s2_entry_sync(self, *, manual: bool = False, plan_hash: str | None = None) -> dict[str, Any]:
+        now_et = self._now().astimezone(ET)
+        sched = futures_week_schedule(now_et.date(), self.settings)
+        mode = self.settings.mode
+        sym = self.settings.s2_symbol
+
+        if not self.store.can_open_in_week(sched.iso_year, sched.iso_week, mode, symbol=sym):
+            existing = self.store.get_cycle(sched.iso_year, sched.iso_week, mode, symbol=sym)
+            raise ValueError(f"策略 2 本周 {sched.week_key} ({sym}/{mode}) 已处于 {existing['state']}，禁止重复开仓。")
+
+        if not manual:
+            if self.settings.paused or not self.settings.s2_enabled:
+                return {"ok": False, "detail": "策略 2 未启用或已暂停。"}
+            if mode == "LIVE" and sched.week_key in self._no_retroactive_live_weeks:
+                return {"ok": False, "detail": "本周窗口启动后才切入 LIVE，按防呆规则不回溯自动开仓。"}
+            if sched.skip_reason is not None:
+                self.store.upsert_cycle(
+                    iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
+                    state="SKIPPED_HOLIDAY", strategy_type="futures_long", symbol=sym,
+                    prev_fri_date=sched.prev_fri_date.isoformat(), skip_reason=sched.skip_reason,
+                )
+                return {"ok": False, "detail": sched.skip_reason}
+
+        if not (manual and plan_hash and self._last_eval_s2_plan
+                and self._last_eval_s2_plan.plan_hash == plan_hash
+                and (time.monotonic() - self._last_eval_s2_ts) <= 60.0):
+            self.evaluate_s2_sync(record_snapshot=True)
+
+        assert self._last_eval_s2_signal is not None
+        assert self._last_eval_s2_plan is not None
+        assert self._last_eval_s2_sizing is not None
+        sig = self._last_eval_s2_signal
+        plan = self._last_eval_s2_plan
+        sizing = self._last_eval_s2_sizing
+
+        if not manual and not sig.triggered:
+            self.store.upsert_cycle(
+                iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
+                state="SKIPPED_SIGNAL", strategy_type="futures_long", symbol=sym,
+                prev_fri_date=sig.prev_fri_date, prev_fri_close=sig.prev_fri_close,
+                eval_price=sig.eval_price, signal_triggered=0, skip_reason=sig.reason,
+            )
+            self._emit_event("INFO", "s2_signal_skip", f"[策略2] {sched.week_key} 未满足周三低于上周五，跳过。")
+            return {"ok": False, "detail": sig.reason}
+
+        if not sizing.ok:
+            if not manual:
+                self.store.upsert_cycle(
+                    iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
+                    state=sizing.skip_reason or "SKIPPED_BUDGET_TOO_SMALL",
+                    strategy_type="futures_long", symbol=sym,
+                    prev_fri_date=sig.prev_fri_date, prev_fri_close=sig.prev_fri_close,
+                    eval_price=sig.eval_price, signal_triggered=int(sig.triggered),
+                    skip_reason=sizing.detail,
+                )
+                return {"ok": False, "detail": sizing.detail}
+            raise ValueError(sizing.detail)
+
+        health = self._get_health(force=True)
+        tv_acct = self.settings.s2_tradovate_account or str(health.get("tradovate_account") or "")
+        if mode == "LIVE":
+            if not health.get("tradovate_authorized"):
+                raise ValueError("Tradovate 未授权，禁止实盘/Demo期货下单。")
+            if not health.get("trading_enabled"):
+                raise ValueError("schwab-gateway 交易总闸关闭，请先开启。")
+            if not health.get("s2_whitelisted"):
+                raise ValueError(f"schwab-gateway 白名单中缺少 {sym}，请先在网关监控页加入白名单。")
+
+        cycle = self.store.upsert_cycle(
+            iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
+            state="EVALUATING", strategy_type="futures_long", symbol=sym,
+            prev_fri_date=sig.prev_fri_date, prev_fri_close=sig.prev_fri_close,
+            eval_price=sig.eval_price, signal_triggered=int(sig.triggered),
+        )
+        res = self.executor.execute_futures_open(
+            cycle_id=cycle["id"], plan=plan, sizing=sizing,
+            settings=self.settings, tv_account=tv_acct, mode=mode,
+        )
+        self._broadcast({"type": "state_changed"})
+        if res.ok and res.state == "OPEN":
+            send_desktop_notification(
+                "USO Weekly · 策略2 期货开仓",
+                f"[{mode}] 做多 {plan.symbol} {sizing.contracts}手 @ ${res.fill_price:.2f}",
+                enabled=self.settings.desktop_notifications,
+            )
+        return {"ok": res.ok, "state": res.state, "fill_price": res.fill_price, "detail": res.detail}
 
     def preview_current_sync(self) -> dict[str, Any]:
         ev = self.evaluate_now_sync(record_snapshot=False)
@@ -288,22 +427,78 @@ class UsoWeeklyDaemon:
             self._last_mtm.clear()
             return results
 
-        # Reconcile LIVE cycles against broker first
-        live_active = [c for c in active if c["mode"] == "LIVE"]
+        # Reconcile LIVE cycles against broker first (Schwab for S1 options, Tradovate for S2 futures)
+        live_opt = [c for c in active if c["mode"] == "LIVE" and c.get("strategy_type") != "futures_long"]
+        live_fut = [c for c in active if c["mode"] == "LIVE" and c.get("strategy_type") == "futures_long"]
         acct = self._resolve_account_hash()
-        if live_active and acct:
+        if live_opt and acct:
             try:
                 notes = self.executor.reconcile_live_cycles(acct)
                 for n in notes:
                     send_desktop_notification("USO Weekly 对账提醒", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
             except Exception as exc:
-                self._emit_event("WARN", "reconcile_error", f"对账查询失败（稍后重试）：{exc}")
+                self._emit_event("WARN", "reconcile_error", f"期权对账查询失败（稍后重试）：{exc}")
+        if live_fut:
+            try:
+                tv_acct = self.settings.s2_tradovate_account or str((self._get_health() or {}).get("tradovate_account") or "")
+                notes = self.executor.reconcile_live_futures(tv_acct)
+                for n in notes:
+                    send_desktop_notification("USO Weekly 期货对账", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
+            except Exception as exc:
+                self._emit_event("WARN", "s2_reconcile_error", f"期货对账查询失败：{exc}")
 
         # Re-read active cycles in case reconciliation closed or paused one
         active = self.store.find_active_cycles(mode=None)
         for cycle in active:
             cid = cycle["id"]
             if cycle["state"] != "OPEN":
+                continue
+
+            # Strategy 2: Futures active monitor
+            if cycle.get("strategy_type") == "futures_long":
+                try:
+                    _, cur_px, _, _ = self.bridge.fetch_futures_quote(cycle["symbol"])
+                except Exception as exc:
+                    self._emit_event("WARN", "s2_quote_error", f"获取期货报价失败：{exc}")
+                    continue
+                ref_d = date.fromisoformat(cycle["prev_fri_date"]) + timedelta(days=5) if cycle.get("prev_fri_date") else now_et.date()
+                f_sched = futures_week_schedule(ref_d, self.settings)
+                dec = evaluate_futures_exit(
+                    entry_price=float(cycle["entry_price"]),
+                    stop_price=float(cycle["stop_price"]) if cycle.get("stop_price") is not None else None,
+                    take_profit_price=float(cycle["take_profit_price"]) if cycle.get("take_profit_price") is not None else None,
+                    contracts=int(cycle["contracts"]),
+                    multiplier=float(cycle.get("multiplier") or 100.0),
+                    actual_max_risk_usd=float(cycle["actual_max_risk_usd"]),
+                    current_price=cur_px,
+                    now_et=now_et,
+                    exit_dt_et=f_sched.exit_dt_et,
+                )
+                self._last_mtm[cid] = {
+                    "cycle_id": cid,
+                    "strategy": "s2",
+                    "updated_at": now_et.isoformat(timespec="seconds"),
+                    "current_mark": cur_px,
+                    "pnl_usd": dec.current_pnl_usd,
+                    "pnl_r": dec.current_pnl_r,
+                    "profit_captured_pct": None,
+                    "exit_dt_et": f_sched.exit_dt_et.isoformat() if f_sched.exit_dt_et else None,
+                }
+                if dec.should_exit:
+                    tv_acct = self.settings.s2_tradovate_account or str((self._get_health() or {}).get("tradovate_account") or "")
+                    res = self.executor.execute_futures_close(
+                        cycle=cycle, current_price=cur_px, reason=dec.reason or "EXIT",
+                        settings=self.settings, tv_account=tv_acct,
+                    )
+                    if res.ok:
+                        self._last_mtm.pop(cid, None)
+                        self._check_consecutive_loss_breaker(cycle["mode"])
+                    results.append({"cycle_id": cid, "ok": res.ok, "state": res.state, "detail": res.detail})
+                    self._broadcast({"type": "state_changed"})
+                continue
+
+            # Strategy 1: Options active monitor (regular NYSE hours only)
+            if not is_regular_market_open(now_et):
                 continue
             syms = [s for s in (cycle.get("short_symbol"), cycle.get("long_symbol")) if s]
             try:
@@ -386,15 +581,35 @@ class UsoWeeklyDaemon:
                 self._broadcast({"type": "state_changed"})
         return results
 
-    def close_now_sync(self, cycle_id: int | None = None) -> dict[str, Any]:
+    def close_now_sync(self, cycle_id: int | None = None, *, strategy: str | None = None) -> dict[str, Any]:
         active = self.store.find_active_cycles(mode=None)
         target = None
         if cycle_id is not None:
             target = next((c for c in active if c["id"] == cycle_id), None)
+        elif strategy == "s2":
+            target = next((c for c in active if c.get("strategy_type") == "futures_long"), None)
+        elif strategy == "s1":
+            target = next((c for c in active if c.get("strategy_type") != "futures_long"), None)
         elif active:
             target = active[0]
         if target is None:
             raise ValueError("当前没有活跃持仓可平仓。")
+
+        if target.get("strategy_type") == "futures_long":
+            try:
+                _, cur_px, _, _ = self.bridge.fetch_futures_quote(target["symbol"])
+            except Exception:
+                cur_px = float(target["entry_price"])
+            tv_acct = self.settings.s2_tradovate_account or str((self._get_health() or {}).get("tradovate_account") or "")
+            res = self.executor.execute_futures_close(
+                cycle=target, current_price=cur_px, reason="MANUAL_CLOSE",
+                settings=self.settings, tv_account=tv_acct,
+            )
+            if res.ok:
+                self._last_mtm.pop(target["id"], None)
+                self._check_consecutive_loss_breaker(target["mode"])
+            self._broadcast({"type": "state_changed"})
+            return {"ok": res.ok, "state": res.state, "fill_price": res.fill_price, "detail": res.detail}
 
         syms = [s for s in (target.get("short_symbol"), target.get("long_symbol")) if s]
         qmap = self.bridge.fetch_option_quotes(syms)
@@ -470,9 +685,15 @@ class UsoWeeklyDaemon:
     def build_state_payload(self) -> dict[str, Any]:
         now_et = self._now().astimezone(ET)
         sched = week_schedule(now_et.date(), self.settings)
-        cur_cycle = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode)
+        s2_sched = futures_week_schedule(now_et.date(), self.settings)
+        cur_cycle = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL)
+        s2_cycle = self.store.get_cycle(s2_sched.iso_year, s2_sched.iso_week, self.settings.mode, symbol=self.settings.s2_symbol)
         active_cycles = self.store.find_active_cycles(mode=None)
-        attempts = self.store.list_order_attempts(cur_cycle["id"]) if cur_cycle else []
+        attempts: list[dict] = []
+        for cyc in (cur_cycle, s2_cycle):
+            if cyc:
+                attempts.extend(self.store.list_order_attempts(cyc["id"]))
+        attempts.sort(key=lambda a: a.get("id", 0), reverse=True)
         if not attempts and active_cycles:
             attempts = self.store.list_order_attempts(active_cycles[0]["id"])
         return {
@@ -493,35 +714,63 @@ class UsoWeeklyDaemon:
                 "target_expiry": sched.target_expiry_date.isoformat(),
                 "skip_reason": sched.skip_reason,
             },
+            "s2_schedule": {
+                "week_key": s2_sched.week_key,
+                "symbol": self.settings.s2_symbol,
+                "prev_fri_date": s2_sched.prev_fri_date.isoformat(),
+                "eval_dt_et": s2_sched.eval_dt_et.isoformat() if s2_sched.eval_dt_et else None,
+                "exit_dt_et": s2_sched.exit_dt_et.isoformat() if s2_sched.exit_dt_et else None,
+                "skip_reason": s2_sched.skip_reason,
+            },
             "current_cycle": cur_cycle,
+            "s2_current_cycle": s2_cycle,
             "active_cycles": active_cycles,
             "live_mtm": list(self._last_mtm.values()),
             "last_evaluation": self._last_eval,
-            "order_attempts": attempts[:30],
+            "s2_last_evaluation": self._last_eval_s2,
+            "order_attempts": attempts[:40],
             "consecutive_losses": self.store.consecutive_losses(self.settings.mode),
         }
 
     async def tick_once(self) -> None:
-        """Single scheduler tick: monitor active positions + check Wednesday auto-entry window."""
+        """Single scheduler tick: monitor active S1/S2 positions + check S1 & S2 entry windows."""
         async with self._op_lock:
             now_et = self._now().astimezone(ET)
-            # 1. Always monitor active positions during regular market hours (even if paused or mode changed!)
-            if is_regular_market_open(now_et) and self.store.find_active_cycles(mode=None):
-                await asyncio.to_thread(self.monitor_active_cycles_sync)
+            # 1. Monitor active cycles (S1 during NYSE hours, S2 during Mon-Fri Globex hours)
+            active = self.store.find_active_cycles(mode=None)
+            if active:
+                has_fut = any(c.get("strategy_type") == "futures_long" for c in active)
+                if is_regular_market_open(now_et) or (has_fut and now_et.weekday() < 5):
+                    await asyncio.to_thread(self.monitor_active_cycles_sync)
 
-            # 2. Check Wednesday auto-entry window
-            sched = week_schedule(now_et.date(), self.settings)
-            if (sched.eval_dt_et is not None
-                    and sched.wed_close_et is not None
-                    and sched.eval_dt_et <= now_et < (sched.wed_close_et - timedelta(minutes=2))):
-                if self.store.can_open_in_week(sched.iso_year, sched.iso_week, self.settings.mode):
-                    # Don't spam re-attempts if already evaluated and skipped this week
-                    existing = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode)
-                    if existing is None or existing["state"] == "IDLE":
-                        try:
-                            await asyncio.to_thread(self.execute_entry_sync, manual=False)
-                        except Exception as exc:
-                            self._emit_event("ERROR", "auto_entry_error", f"自动评估/开仓异常：{exc}", notify=True, urgent=True)
+            # 2. Strategy 1 (USO Options) auto-entry window
+            if self.settings.s1_enabled:
+                sched = week_schedule(now_et.date(), self.settings)
+                if (sched.eval_dt_et is not None
+                        and sched.wed_close_et is not None
+                        and sched.eval_dt_et <= now_et < (sched.wed_close_et - timedelta(minutes=2))):
+                    if self.store.can_open_in_week(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL):
+                        existing = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL)
+                        if existing is None or existing["state"] == "IDLE":
+                            try:
+                                await asyncio.to_thread(self.execute_entry_sync, manual=False)
+                            except Exception as exc:
+                                self._emit_event("ERROR", "auto_entry_error", f"[策略1] 自动评估/开仓异常：{exc}", notify=True, urgent=True)
+
+            # 3. Strategy 2 (Crude Oil Futures) auto-entry window
+            if self.settings.s2_enabled:
+                s2_sched = futures_week_schedule(now_et.date(), self.settings)
+                if (s2_sched.eval_dt_et is not None
+                        and s2_sched.wed_close_et is not None
+                        and s2_sched.eval_dt_et <= now_et < s2_sched.wed_close_et):
+                    sym = self.settings.s2_symbol
+                    if self.store.can_open_in_week(s2_sched.iso_year, s2_sched.iso_week, self.settings.mode, symbol=sym):
+                        existing = self.store.get_cycle(s2_sched.iso_year, s2_sched.iso_week, self.settings.mode, symbol=sym)
+                        if existing is None or existing["state"] == "IDLE":
+                            try:
+                                await asyncio.to_thread(self.execute_s2_entry_sync, manual=False)
+                            except Exception as exc:
+                                self._emit_event("ERROR", "s2_auto_entry_error", f"[策略2] 期货自动开仓异常：{exc}", notify=True, urgent=True)
 
     async def _scheduler_loop(self) -> None:
         # Startup reconciliation for any open LIVE positions
@@ -592,7 +841,8 @@ class UsoWeeklyDaemon:
             if not authed(request):
                 return fail(401, "未授权。")
             mode = request.query.get("mode", self.settings.mode).upper()
-            data = await asyncio.to_thread(self.store.history_summary, mode)
+            strat = request.query.get("strategy", "all").lower()
+            data = await asyncio.to_thread(self.store.history_summary, mode, strategy_filter=strat)
             return web.json_response({"ok": True, "data": data})
 
         async def get_recent_events(request: web.Request) -> web.Response:
@@ -629,9 +879,23 @@ class UsoWeeklyDaemon:
         async def action_evaluate(request: web.Request) -> web.Response:
             if not authed(request):
                 return fail(401, "未授权。")
+            body = {}
+            try:
+                if request.can_read_body:
+                    body = await request.json()
+            except Exception:
+                body = {}
+            strat = str(body.get("strategy") or "s1").lower()
             async with self._op_lock:
                 try:
-                    ev = await asyncio.to_thread(self.evaluate_now_sync, record_snapshot=True)
+                    if strat == "s2":
+                        ev = await asyncio.to_thread(self.evaluate_s2_sync, record_snapshot=True)
+                    elif strat == "both":
+                        ev1 = await asyncio.to_thread(self.evaluate_now_sync, record_snapshot=True)
+                        ev2 = await asyncio.to_thread(self.evaluate_s2_sync, record_snapshot=True)
+                        ev = {"s1": ev1, "s2": ev2}
+                    else:
+                        ev = await asyncio.to_thread(self.evaluate_now_sync, record_snapshot=True)
                     return web.json_response({"ok": True, "data": ev})
                 except Exception as exc:
                     return fail(502, str(exc))
@@ -657,13 +921,21 @@ class UsoWeeklyDaemon:
                     body = await request.json()
             except Exception:
                 body = {}
+            strat = str(body.get("strategy") or "s1").lower()
             async with self._op_lock:
                 try:
-                    res = await asyncio.to_thread(
-                        self.execute_entry_sync,
-                        manual=True,
-                        plan_hash=body.get("plan_hash"),
-                    )
+                    if strat == "s2":
+                        res = await asyncio.to_thread(
+                            self.execute_s2_entry_sync,
+                            manual=True,
+                            plan_hash=body.get("plan_hash"),
+                        )
+                    else:
+                        res = await asyncio.to_thread(
+                            self.execute_entry_sync,
+                            manual=True,
+                            plan_hash=body.get("plan_hash"),
+                        )
                     return web.json_response({"ok": True, "data": res})
                 except ValueError as exc:
                     return fail(400, str(exc))
@@ -681,7 +953,11 @@ class UsoWeeklyDaemon:
                 body = {}
             async with self._op_lock:
                 try:
-                    res = await asyncio.to_thread(self.close_now_sync, body.get("cycle_id"))
+                    res = await asyncio.to_thread(
+                        self.close_now_sync,
+                        body.get("cycle_id"),
+                        strategy=body.get("strategy"),
+                    )
                     return web.json_response({"ok": True, "data": res})
                 except ValueError as exc:
                     return fail(400, str(exc))
@@ -715,21 +991,29 @@ class UsoWeeklyDaemon:
                     body = await request.json()
             except Exception:
                 body = {}
+            strat = str(body.get("strategy") or "s1").lower()
             try:
                 s_dict = self.settings.to_dict()
                 if isinstance(body.get("settings"), dict):
                     s_dict.update(body["settings"])
                 bt_settings = Settings.from_dict(s_dict)
-                iv_mult = float(body.get("iv_hv_multiplier", 1.10))
-                hold_fri = bool(body.get("hold_spread_to_expiry", True))
-                csv_file = discover_uso_csv()
-                if csv_file is None:
-                    return fail(404, "未在 ~/market-data/bars/ 找到 USO_daily1_*.csv 历史数据文件。")
-                bars = await asyncio.to_thread(load_daily_bars_csv, csv_file)
-                rep = await asyncio.to_thread(
-                    run_backtest, bars, bt_settings,
-                    iv_hv_multiplier=iv_mult, hold_spread_to_expiry=hold_fri, csv_path=str(csv_file),
-                )
+                if strat == "s2":
+                    csv_file = discover_cl_csv()
+                    if csv_file is None:
+                        return fail(404, "未在 ~/market-data/bars/ 找到 CL_daily1_*.csv 历史数据文件。")
+                    bars = await asyncio.to_thread(load_daily_bars_csv, csv_file)
+                    rep = await asyncio.to_thread(run_futures_backtest, bars, bt_settings, csv_path=str(csv_file))
+                else:
+                    iv_mult = float(body.get("iv_hv_multiplier", 1.10))
+                    hold_fri = bool(body.get("hold_spread_to_expiry", True))
+                    csv_file = discover_uso_csv()
+                    if csv_file is None:
+                        return fail(404, "未在 ~/market-data/bars/ 找到 USO_daily1_*.csv 历史数据文件。")
+                    bars = await asyncio.to_thread(load_daily_bars_csv, csv_file)
+                    rep = await asyncio.to_thread(
+                        run_backtest, bars, bt_settings,
+                        iv_hv_multiplier=iv_mult, hold_spread_to_expiry=hold_fri, csv_path=str(csv_file),
+                    )
                 return web.json_response({"ok": True, "data": asdict(rep)})
             except Exception as exc:
                 return fail(400, str(exc))
