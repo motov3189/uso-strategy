@@ -96,27 +96,29 @@ class GatewayBridge:
                 info["uso_whitelisted"] = SYMBOL in wl
             if info["authorized"]:
                 try:
-                    accts = self.trading.accounts()
+                    accts = self.trading.get("/accounts")
                     parsed_accts = []
                     for a in accts or []:
                         sec = a.get("securitiesAccount") if isinstance(a, dict) else None
                         if isinstance(sec, dict):
                             bal = sec.get("currentBalances") or sec.get("initialBalances") or {}
                             nlv = bal.get("liquidationValue")
+                            acct_num = str(sec.get("accountNumber") or "")
                             parsed_accts.append({
-                                "account_number": str(sec.get("accountNumber") or ""),
-                                "hash": str(a.get("hashValue") or sec.get("accountNumber") or ""),
+                                "account_number": acct_num,
+                                "hash": acct_num,
                                 "nlv": float(nlv) if nlv is not None else None,
                             })
                         elif isinstance(a, dict):
+                            acct_num = str(a.get("accountNumber") or a.get("account_number") or a.get("hashValue") or "")
                             parsed_accts.append({
-                                "account_number": str(a.get("accountNumber") or a.get("account_number") or ""),
-                                "hash": str(a.get("hashValue") or a.get("hash") or a.get("accountNumber") or ""),
+                                "account_number": acct_num,
+                                "hash": acct_num,
                                 "nlv": float(a["liquidationValue"]) if a.get("liquidationValue") is not None else None,
                             })
                     info["accounts"] = parsed_accts
                     if not info["account_hash"] and len(parsed_accts) == 1:
-                        info["account_hash"] = parsed_accts[0]["hash"]
+                        info["account_hash"] = parsed_accts[0]["account_number"]
                     for a in parsed_accts:
                         if a["hash"] == info["account_hash"] or a["account_number"] == info["account_hash"]:
                             info["account_nlv"] = a["nlv"]
@@ -128,29 +130,35 @@ class GatewayBridge:
         return info
 
     def fetch_daily_bars(self) -> list[DailyBar]:
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 60 * 86400 * 1000
         payload = self.market.get("/pricehistory", {
             "symbol": SYMBOL,
             "periodType": "year",
             "frequencyType": "daily",
-            "frequency": 1,
+            "frequency": "1",
+            "startDate": str(start_ms),
+            "endDate": str(now_ms),
         })
         candles = payload.get("candles") or []
-        out: list[DailyBar] = []
+        by_date: dict[str, tuple[int, DailyBar]] = {}
         for c in candles:
             dt_ms = c.get("datetime")
             if dt_ms is None:
                 continue
             d_str = datetime.fromtimestamp(dt_ms / 1000.0, tz=ET).date().isoformat()
-            out.append(DailyBar(
+            bar = DailyBar(
                 date=d_str,
                 open=float(c["open"]),
                 high=float(c["high"]),
                 low=float(c["low"]),
                 close=float(c["close"]),
                 volume=int(c.get("volume") or 0),
-            ))
-        out.sort(key=lambda b: b.date)
-        return out
+            )
+            prev = by_date.get(d_str)
+            if prev is None or int(dt_ms) >= prev[0]:
+                by_date[d_str] = (int(dt_ms), bar)
+        return [by_date[k][1] for k in sorted(by_date.keys())]
 
     def fetch_spot_price(self) -> float:
         payload = self.market.get("/quotes", {"symbols": SYMBOL, "fields": "quote"})
@@ -207,19 +215,19 @@ class GatewayBridge:
         return self.trading.place_order(account_hash, order_spec)
 
     def get_order(self, account_hash: str, order_id: str) -> dict:
-        return self.trading.order(account_hash, order_id)
+        return self.trading.get_order(account_hash, order_id)
 
     def cancel_order(self, account_hash: str, order_id: str) -> dict:
         return self.trading.cancel_order(account_hash, order_id)
 
     def positions(self, account_hash: str) -> list[dict]:
-        data = self.trading.positions(account_hash)
+        data = self.trading.get("/positions", {"account": account_hash})
         if isinstance(data, dict):
             return list(data.get("positions") or [])
         return list(data or [])
 
     def orders(self, account_hash: str) -> list[dict]:
-        data = self.trading.orders(account_hash)
+        data = self.trading.get("/orders", {"account": account_hash})
         if isinstance(data, dict):
             return list(data.get("orders") or [])
         return list(data or [])
