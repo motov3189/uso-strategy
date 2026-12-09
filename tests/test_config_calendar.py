@@ -2,11 +2,11 @@
 from datetime import date, time
 import pytest
 
-from uso_weekly.calendar import (
+from uso_strategy.calendar import (
     ET, is_nyse_trading_day, prev_week_last_trading_day,
     session_close_et, week_schedule,
 )
-from uso_weekly.config import DaemonConfig, Settings
+from uso_strategy.config import DaemonConfig, Settings
 
 
 def test_settings_roundtrip_and_validation(tmp_path):

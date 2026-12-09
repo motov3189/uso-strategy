@@ -1,4 +1,4 @@
-"""Background asyncio daemon, scheduler, and local authenticated HTTP/SSE API for uso-weekly."""
+"""Background asyncio daemon, scheduler, and local authenticated HTTP/SSE API for uso-strategy."""
 from __future__ import annotations
 
 import argparse
@@ -42,13 +42,13 @@ def send_desktop_notification(title: str, body: str, *, enabled: bool = True, ur
     if not enabled or not shutil.which("notify-send"):
         return
     try:
-        cmd = ["notify-send", "-a", "USO Weekly", "-u", "critical" if urgent else "normal", title, body]
+        cmd = ["notify-send", "-a", "USO Strategy", "-u", "critical" if urgent else "normal", title, body]
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
 
-class UsoWeeklyDaemon:
+class UsoStrategyDaemon:
     """Core daemon orchestrating weekly evaluation, active position exits, and local control API."""
 
     def __init__(
@@ -95,7 +95,7 @@ class UsoWeeklyDaemon:
         ev = self.store.add_event(level, kind, message, detail)
         self._broadcast({"type": "event", "event": ev})
         if notify:
-            send_desktop_notification("USO Weekly", message, enabled=self.settings.desktop_notifications, urgent=urgent)
+            send_desktop_notification("USO Strategy", message, enabled=self.settings.desktop_notifications, urgent=urgent)
         return ev
 
     def _broadcast(self, payload: dict) -> None:
@@ -294,7 +294,7 @@ class UsoWeeklyDaemon:
         self._broadcast({"type": "state_changed"})
         if res.ok and res.state == "OPEN":
             send_desktop_notification(
-                "USO Weekly · 策略2 期货开仓",
+                "USO Strategy · 策略2 期货开仓",
                 f"[{mode}] 做多 {plan.symbol} {sizing.contracts}手 @ ${res.fill_price:.2f}",
                 enabled=self.settings.desktop_notifications,
             )
@@ -412,7 +412,7 @@ class UsoWeeklyDaemon:
         self._broadcast({"type": "state_changed"})
         if res.ok and res.state == "OPEN":
             send_desktop_notification(
-                "USO Weekly 开仓成交",
+                "USO Strategy 开仓成交",
                 f"[{mode}] {plan.strategy_type} {sizing.contracts}手 @ ${res.fill_price:.2f}",
                 enabled=self.settings.desktop_notifications,
             )
@@ -435,7 +435,7 @@ class UsoWeeklyDaemon:
             try:
                 notes = self.executor.reconcile_live_cycles(acct)
                 for n in notes:
-                    send_desktop_notification("USO Weekly 对账提醒", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
+                    send_desktop_notification("USO Strategy 对账提醒", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
             except Exception as exc:
                 self._emit_event("WARN", "reconcile_error", f"期权对账查询失败（稍后重试）：{exc}")
         if live_fut:
@@ -443,7 +443,7 @@ class UsoWeeklyDaemon:
                 tv_acct = self.settings.s2_tradovate_account or str((self._get_health() or {}).get("tradovate_account") or "")
                 notes = self.executor.reconcile_live_futures(tv_acct)
                 for n in notes:
-                    send_desktop_notification("USO Weekly 期货对账", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
+                    send_desktop_notification("USO Strategy 期货对账", n, enabled=self.settings.desktop_notifications, urgent=("暂停" in n))
             except Exception as exc:
                 self._emit_event("WARN", "s2_reconcile_error", f"期货对账查询失败：{exc}")
 
@@ -1040,7 +1040,7 @@ class UsoWeeklyDaemon:
         await runner.setup()
         site = web.TCPSite(runner, self.daemon_cfg.host, self.daemon_cfg.port)
         await site.start()
-        self._emit_event("INFO", "daemon_start", f"USO Weekly 后台服务已启动（{self.daemon_cfg.base_url}，模式={self.settings.mode}）。")
+        self._emit_event("INFO", "daemon_start", f"USO Strategy 后台服务已启动（{self.daemon_cfg.base_url}，模式={self.settings.mode}）。")
         sched_task = asyncio.create_task(self._scheduler_loop())
         try:
             await self._stop_event.wait()
@@ -1056,13 +1056,13 @@ class UsoWeeklyDaemon:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="USO Weekly background trading daemon")
+    parser = argparse.ArgumentParser(description="USO Strategy background trading daemon")
     parser.add_argument("--port", type=int, default=None, help="Override listen port")
     args = parser.parse_args(argv)
     dcfg = DaemonConfig.load_or_create()
     if args.port:
         dcfg.port = args.port
-    daemon = UsoWeeklyDaemon(daemon_cfg=dcfg)
+    daemon = UsoStrategyDaemon(daemon_cfg=dcfg)
     try:
         asyncio.run(daemon.run_forever())
     except KeyboardInterrupt:

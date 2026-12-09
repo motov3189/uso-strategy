@@ -1,4 +1,4 @@
-"""HTTP client for communicating with the local uso-weekly daemon."""
+"""HTTP client for communicating with the local uso-strategy daemon."""
 from __future__ import annotations
 
 import subprocess
@@ -106,7 +106,7 @@ class DaemonClient:
 def start_systemd_daemon() -> tuple[bool, str]:
     try:
         proc = subprocess.run(
-            ["systemctl", "--user", "start", "uso-weekly-daemon.service"],
+            ["systemctl", "--user", "start", "uso-strategy-daemon.service"],
             capture_output=True, text=True, timeout=10,
         )
         if proc.returncode == 0:

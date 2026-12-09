@@ -1,4 +1,4 @@
-"""GTK4 desktop application entry point for USO Weekly."""
+"""GTK4 desktop application entry point for USO Strategy."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,10 @@ from gi.repository import Gdk, Gtk
 from .client import DaemonClient
 from .window import CSS, MainWindow
 
-APPLICATION_ID = "io.github.usoweekly"
+APPLICATION_ID = "io.github.usostrategy"
 
 
-class UsoWeeklyApp(Gtk.Application):
+class UsoStrategyApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APPLICATION_ID)
         self.window: MainWindow | None = None
@@ -37,14 +37,14 @@ class UsoWeeklyApp(Gtk.Application):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="USO Weekly GTK4 desktop UI")
+    parser = argparse.ArgumentParser(description="USO Strategy GTK4 desktop UI")
     parser.add_argument("--check", action="store_true", help="Verify GTK4/Cairo imports and exit")
     args, remaining = parser.parse_known_args(argv)
     if args.check:
         import cairo  # noqa: F401
-        print("USO Weekly GTK4 UI check OK")
+        print("USO Strategy GTK4 UI check OK")
         return 0
-    app = UsoWeeklyApp()
+    app = UsoStrategyApp()
     return app.run([sys.argv[0], *remaining])
 
 

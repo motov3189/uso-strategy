@@ -4,14 +4,14 @@ from pathlib import Path
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
-from uso_weekly.calendar import ET, futures_week_schedule
-from uso_weekly.config import DaemonConfig, Settings
-from uso_weekly.daemon import UsoWeeklyDaemon
-from uso_weekly.engine import (
+from uso_strategy.calendar import ET, futures_week_schedule
+from uso_strategy.config import DaemonConfig, Settings
+from uso_strategy.daemon import UsoStrategyDaemon
+from uso_strategy.engine import (
     DailyBar, build_futures_plan, compute_atr14, evaluate_futures_exit,
     load_daily_bars_csv, run_futures_backtest,
 )
-from uso_weekly.store import StateStore
+from uso_strategy.store import StateStore
 
 
 def _cl_bars():
@@ -131,7 +131,7 @@ async def test_daemon_s2_paper_evaluate_enter_close(tmp_path, monkeypatch):
     dcfg = DaemonConfig(host="127.0.0.1", port=8795, token="s2tok")
     s = Settings(mode="PAPER", s2_enabled=True, s2_symbol="/MCL", s2_risk_fixed_usd=500.0, desktop_notifications=False)
     s.save()
-    daemon = UsoWeeklyDaemon(
+    daemon = UsoStrategyDaemon(
         settings=s, daemon_cfg=dcfg,
         store=StateStore(tmp_path / "db.sqlite3"),
         bridge=FakeDualBridge(), now_fn=lambda: now, sleep_fn=lambda _: None,

@@ -12,7 +12,7 @@ from ..config import Settings
 
 
 class SettingsPanel(Gtk.ScrolledWindow):
-    """Form editing all configurable USO Weekly strategy and execution parameters."""
+    """Form editing all configurable USO Strategy strategy and execution parameters."""
 
     def __init__(
         self,

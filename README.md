@@ -1,4 +1,4 @@
-# USO Weekly · 纯规则周度期权自动交易系统
+# USO Strategy · 纯规则周度期权自动交易系统
 
 独立的 USO 规则化周度期权自动交易系统，由 **独立后台守护进程（`systemd --user`）** 与 **原生 GTK4 桌面 UI** 组成，行情与委托全部经本机 `schwab-gateway`（`127.0.0.1:8791`）完成，本程序不存储任何 Schwab 凭据。
 
@@ -15,12 +15,12 @@
 ./scripts/install.sh
 ```
 
-- 后台服务：`systemctl --user status uso-weekly-daemon.service`（默认监听 `127.0.0.1:8795`）
-- 桌面 UI：`uso-weekly` 或 `./run.sh`（也在应用菜单中注册了 `USO Weekly`）
+- 后台服务：`systemctl --user status uso-strategy-daemon.service`（默认监听 `127.0.0.1:8795`）
+- 桌面 UI：`uso-strategy` 或 `./run.sh`（也在应用菜单中注册了 `USO Strategy`）
 - 运行单测：`.venv/bin/pytest -v`
 
 ## 配置与数据位置
 
-- `~/.config/uso-weekly/settings.json`：全量可调策略参数（可在 UI 实时修改热生效）
-- `~/.config/uso-weekly/daemon.json`：本机后台端口与随机 Bearer 令牌
-- `~/.local/share/uso-weekly/uso_weekly.sqlite3`：周度幂等状态机、委托审计、行情快照与事件日志
+- `~/.config/uso-strategy/settings.json`：全量可调策略参数（可在 UI 实时修改热生效）
+- `~/.config/uso-strategy/daemon.json`：本机后台端口与随机 Bearer 令牌
+- `~/.local/share/uso-strategy/uso_strategy.sqlite3`：周度幂等状态机、委托审计、行情快照与事件日志

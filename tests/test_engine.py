@@ -3,9 +3,9 @@ from datetime import date, datetime
 from pathlib import Path
 import pytest
 
-from uso_weekly.calendar import ET
-from uso_weekly.config import Settings
-from uso_weekly.engine import (
+from uso_strategy.calendar import ET
+from uso_strategy.config import Settings
+from uso_strategy.engine import (
     DailyBar, compute_sizing, evaluate_exit, evaluate_signal,
     load_daily_bars_csv, run_backtest, select_contracts,
 )

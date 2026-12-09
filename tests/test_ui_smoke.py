@@ -2,18 +2,18 @@
 import subprocess
 import sys
 
-from uso_weekly.config import Settings
-from uso_weekly.ui.app import APPLICATION_ID
+from uso_strategy.config import Settings
+from uso_strategy.ui.app import APPLICATION_ID
 
 
 def test_ui_check_cli():
     proc = subprocess.run(
-        [sys.executable, "-m", "uso_weekly.ui.app", "--check"],
+        [sys.executable, "-m", "uso_strategy.ui.app", "--check"],
         capture_output=True, text=True, timeout=15,
     )
     assert proc.returncode == 0
     assert "OK" in proc.stdout
-    assert APPLICATION_ID == "io.github.usoweekly"
+    assert APPLICATION_ID == "io.github.usostrategy"
 
 
 def test_settings_panel_keys_cover_all_editable_fields():
@@ -24,7 +24,7 @@ def test_settings_panel_keys_cover_all_editable_fields():
         # Headless without display: verify import & Settings defaults cleanly
         assert Settings().mode == "DRY_RUN"
         return
-    from uso_weekly.ui.settings_view import SettingsPanel
+    from uso_strategy.ui.settings_view import SettingsPanel
     panel = SettingsPanel(on_save=lambda _: None, on_backtest=lambda *_: None)
     defaults = Settings().to_dict()
     panel.load_values(defaults)

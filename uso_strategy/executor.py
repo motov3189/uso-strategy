@@ -31,7 +31,7 @@ DEAD_STATUSES = frozenset({"CANCELED", "CANCELLED", "REJECTED", "EXPIRED"})
 
 
 def load_gateway_options(explicit_path: Path | None = None) -> GatewayOptions:
-    """Load schwab-gateway connection options from uso-weekly config or gateway fallback."""
+    """Load schwab-gateway connection options from uso-strategy config or gateway fallback."""
     candidates = []
     if explicit_path:
         candidates.append(Path(explicit_path))

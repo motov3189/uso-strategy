@@ -2,11 +2,11 @@
 from datetime import datetime
 import pytest
 
-from uso_weekly.calendar import ET
-from uso_weekly.config import Settings
-from uso_weekly.engine import ContractPlan, SizingResult
-from uso_weekly.executor import OrderExecutor
-from uso_weekly.store import StateStore
+from uso_strategy.calendar import ET
+from uso_strategy.config import Settings
+from uso_strategy.engine import ContractPlan, SizingResult
+from uso_strategy.executor import OrderExecutor
+from uso_strategy.store import StateStore
 
 
 def _sample_plan():

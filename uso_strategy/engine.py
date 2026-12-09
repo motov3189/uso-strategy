@@ -1,4 +1,4 @@
-"""Pure I/O-free strategy engine and 5-year Black-Scholes backtester for USO Weekly."""
+"""Pure I/O-free strategy engine and 5-year Black-Scholes backtester for USO Strategy."""
 from __future__ import annotations
 
 import csv

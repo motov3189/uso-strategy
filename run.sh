@@ -8,6 +8,6 @@ if [[ ! -x "$PROJECT_DIR/.venv/bin/python" ]]; then
 fi
 if [[ "${1:-}" == "daemon" ]]; then
     shift
-    exec "$PROJECT_DIR/.venv/bin/python" -m uso_weekly.daemon "$@"
+    exec "$PROJECT_DIR/.venv/bin/python" -m uso_strategy.daemon "$@"
 fi
-exec "$PROJECT_DIR/.venv/bin/python" -m uso_weekly.ui.app "$@"
+exec "$PROJECT_DIR/.venv/bin/python" -m uso_strategy.ui.app "$@"

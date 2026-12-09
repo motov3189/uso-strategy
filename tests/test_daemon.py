@@ -1,13 +1,13 @@
-"""Async HTTP & scheduler tests for UsoWeeklyDaemon."""
+"""Async HTTP & scheduler tests for UsoStrategyDaemon."""
 from datetime import datetime
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
-from uso_weekly.calendar import ET
-from uso_weekly.config import DaemonConfig, Settings
-from uso_weekly.daemon import UsoWeeklyDaemon
-from uso_weekly.engine import DailyBar
-from uso_weekly.store import StateStore
+from uso_strategy.calendar import ET
+from uso_strategy.config import DaemonConfig, Settings
+from uso_strategy.daemon import UsoStrategyDaemon
+from uso_strategy.engine import DailyBar
+from uso_strategy.store import StateStore
 
 
 class MockGatewayBridge:
@@ -85,7 +85,7 @@ async def test_daemon_api_auth_evaluate_paper_enter_and_close(tmp_path, monkeypa
     dcfg = DaemonConfig(host="127.0.0.1", port=8795, token="secret-tok")
     s = Settings(mode="PAPER", risk_fixed_usd=500.0, desktop_notifications=False)
     s.save()
-    daemon = UsoWeeklyDaemon(
+    daemon = UsoStrategyDaemon(
         settings=s, daemon_cfg=dcfg,
         store=StateStore(tmp_path / "db.sqlite3"),
         bridge=MockGatewayBridge(),
@@ -139,7 +139,7 @@ async def test_midweek_mode_switch_keeps_monitoring_open_live_and_blocks_retroac
     s = Settings(mode="DRY_RUN", desktop_notifications=False)
     s.save()
     store = StateStore(tmp_path / "db.sqlite3")
-    daemon = UsoWeeklyDaemon(
+    daemon = UsoStrategyDaemon(
         settings=s, daemon_cfg=dcfg, store=store, bridge=bridge,
         now_fn=lambda: clock[0], sleep_fn=lambda _: None,
     )

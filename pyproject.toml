@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "uso-weekly"
+name = "uso-strategy"
 version = "0.1.0"
-description = "Rule-based USO weekly options auto-trading daemon and GTK4 desktop UI"
+description = "Rule-based USO weekday dual-strategy (options + crude oil futures) auto-trading daemon and GTK4 desktop UI"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.9",
@@ -16,8 +16,8 @@ dependencies = [
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
 
 [project.scripts]
-uso-weekly-daemon = "uso_weekly.daemon:main"
-uso-weekly = "uso_weekly.ui.app:main"
+uso-strategy-daemon = "uso_strategy.daemon:main"
+uso-strategy = "uso_strategy.ui.app:main"
 
 [tool.setuptools.packages.find]
-include = ["uso_weekly*"]
+include = ["uso_strategy*"]

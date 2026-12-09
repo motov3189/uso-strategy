@@ -33,7 +33,7 @@ def _utc_now() -> str:
 
 class StateStore:
     def __init__(self, db_path: Path | None = None):
-        self.db_path = Path(db_path) if db_path else (data_dir() / "uso_weekly.sqlite3")
+        self.db_path = Path(db_path) if db_path else (data_dir() / "uso_strategy.sqlite3")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)

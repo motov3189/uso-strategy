@@ -1,4 +1,4 @@
-"""Configuration models, validation, and atomic persistence for uso-weekly."""
+"""Configuration models, validation, and atomic persistence for uso-strategy."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
@@ -22,7 +22,7 @@ FUTURES_ORDER_TYPES = ("Limit", "Market")
 
 def config_dir() -> Path:
     root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    path = root / "uso-weekly"
+    path = root / "uso-strategy"
     path.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path, 0o700)
@@ -33,7 +33,7 @@ def config_dir() -> Path:
 
 def data_dir() -> Path:
     root = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    path = root / "uso-weekly"
+    path = root / "uso-strategy"
     path.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path, 0o700)

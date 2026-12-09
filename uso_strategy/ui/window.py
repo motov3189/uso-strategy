@@ -1,4 +1,4 @@
-"""Main GTK4 desktop window for USO Weekly auto-trading system."""
+"""Main GTK4 desktop window for USO Strategy auto-trading system."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -58,7 +58,7 @@ MODE_LABELS = ["观察模式 (DRY_RUN)", "模拟成交 (PAPER)", "实盘自动 (
 
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, client: DaemonClient | None = None):
-        super().__init__(application=app, title="USO Weekly · 双策略自动交易系统（期权 + 原油期货）")
+        super().__init__(application=app, title="USO Strategy · 双策略自动交易系统（期权 + 原油期货）")
         self.set_default_size(1160, 820)
         self.client = client or DaemonClient()
         self._state: dict[str, Any] | None = None
@@ -76,7 +76,7 @@ class MainWindow(Gtk.ApplicationWindow):
         hb = Gtk.HeaderBar()
         self.set_titlebar(hb)
 
-        title_lbl = Gtk.Label(label="USO Weekly")
+        title_lbl = Gtk.Label(label="USO Strategy")
         title_lbl.add_css_class("hero-title")
         hb.pack_start(title_lbl)
 
