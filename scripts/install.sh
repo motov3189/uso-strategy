@@ -29,19 +29,25 @@ exec "$PROJECT_DIR/run.sh" daemon "\$@"
 EOF
 chmod +x "$HOME/.local/bin/uso-weekly-daemon"
 
-# Install desktop launcher
+# Install desktop launcher (app menu + Desktop)
 mkdir -p "$HOME/.local/share/applications"
 cat > "$HOME/.local/share/applications/io.github.usoweekly.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=USO Weekly
 Comment=USO 周度规则期权自动交易系统
-Exec=$HOME/.local/bin/uso-weekly
+Exec=bash -c 'systemctl --user is-active --quiet uso-weekly-daemon.service || systemctl --user start uso-weekly-daemon.service; exec "$HOME/.local/bin/uso-weekly"'
 Icon=utilities-system-monitor
 Terminal=false
 Categories=Finance;Utility;
+StartupNotify=true
 StartupWMClass=io.github.usoweekly
 EOF
+if [[ -d "$HOME/Desktop" ]]; then
+    cp "$HOME/.local/share/applications/io.github.usoweekly.desktop" "$HOME/Desktop/USO-Weekly.desktop"
+    chmod +x "$HOME/Desktop/USO-Weekly.desktop"
+    command -v gio >/dev/null 2>&1 && gio set "$HOME/Desktop/USO-Weekly.desktop" metadata::trusted true 2>/dev/null || true
+fi
 
 # Install systemd --user daemon unit
 mkdir -p "$HOME/.config/systemd/user"
