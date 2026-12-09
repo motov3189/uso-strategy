@@ -1,0 +1,737 @@
+"""Main GTK4 desktop window for USO Weekly auto-trading system."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import threading
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+
+from ..calendar import ET
+from .chart import EquityCurveWidget
+from .client import DaemonClient, DaemonClientError, start_systemd_daemon
+from .settings_view import SettingsPanel
+
+CSS = b"""
+window { background-color: #f6f7f9; color: #161b22; }
+.card-box {
+    background-color: #ffffff;
+    border: 1px solid #d8dee4;
+    border-radius: 10px;
+}
+.section-title { font-weight: 700; font-size: 13px; color: #1f2328; }
+.hero-title { font-weight: 700; font-size: 15px; color: #111827; }
+.mono { font-family: monospace; }
+.muted { color: #59636e; font-size: 12px; }
+.pill {
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 11px;
+}
+.pill-ok { background-color: #dafbe1; color: #116329; }
+.pill-warn { background-color: #fff8c5; color: #7d4e00; }
+.pill-err { background-color: #ffebe9; color: #cf222e; }
+.pill-info { background-color: #ddf4ff; color: #0969da; }
+.status-ok { color: #116329; font-weight: 600; }
+.status-err { color: #cf222e; font-weight: 600; }
+.kpi-card {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.kpi-val { font-family: monospace; font-size: 16px; font-weight: 700; }
+.step-active { background-color: #0969da; color: #ffffff; border-radius: 6px; padding: 3px 8px; font-weight: 700; font-size: 11px; }
+.step-done { background-color: #dafbe1; color: #116329; border-radius: 6px; padding: 3px 8px; font-weight: 600; font-size: 11px; }
+.step-idle { background-color: #eef1f5; color: #656d76; border-radius: 6px; padding: 3px 8px; font-size: 11px; }
+.banner-warn { background-color: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px; padding: 8px 12px; }
+"""
+
+MODE_CHOICES = ["DRY_RUN", "PAPER", "LIVE"]
+MODE_LABELS = ["观察模式 (DRY_RUN)", "模拟成交 (PAPER)", "实盘自动 (LIVE)"]
+
+
+class MainWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: Gtk.Application, client: DaemonClient | None = None):
+        super().__init__(application=app, title="USO Weekly · 期权自动交易系统")
+        self.set_default_size(1060, 760)
+        self.client = client or DaemonClient()
+        self._state: dict[str, Any] | None = None
+        self._suppress_mode_signal = False
+        self._settings_loaded = False
+        self._history_mode = "PAPER"
+
+        self._build_ui()
+        self._refresh_all_async()
+        self._poll_id = GLib.timeout_add_seconds(5, self._on_periodic_poll)
+
+    def _build_ui(self) -> None:
+        # Header bar
+        hb = Gtk.HeaderBar()
+        self.set_titlebar(hb)
+
+        title_lbl = Gtk.Label(label="USO Weekly")
+        title_lbl.add_css_class("hero-title")
+        hb.pack_start(title_lbl)
+
+        self._gw_pill = Gtk.Label(label="网关检测中…")
+        self._gw_pill.add_css_class("pill")
+        self._gw_pill.add_css_class("pill-warn")
+        hb.pack_start(self._gw_pill)
+
+        self._mode_dd = Gtk.DropDown.new_from_strings(MODE_LABELS)
+        self._mode_dd.connect("notify::selected", self._on_mode_changed)
+        hb.pack_end(self._mode_dd)
+
+        self._close_btn = Gtk.Button(label="一键平仓")
+        self._close_btn.add_css_class("destructive-action")
+        self._close_btn.connect("clicked", self._on_close_now_clicked)
+        hb.pack_end(self._close_btn)
+
+        self._pause_btn = Gtk.Button(label="暂停")
+        self._pause_btn.connect("clicked", self._on_pause_toggle)
+        hb.pack_end(self._pause_btn)
+
+        # Main vertical layout
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_margin_top(10)
+        root.set_margin_bottom(10)
+        root.set_margin_start(12)
+        root.set_margin_end(12)
+        self.set_child(root)
+
+        # Offline daemon banner (hidden when connected)
+        self._offline_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._offline_box.add_css_class("banner-warn")
+        self._offline_lbl = Gtk.Label(label="后台守护进程未运行。")
+        self._offline_lbl.set_hexpand(True)
+        self._offline_lbl.set_xalign(0)
+        btn_start_svc = Gtk.Button(label="启动后台服务")
+        btn_start_svc.add_css_class("suggested-action")
+        btn_start_svc.connect("clicked", self._on_start_daemon_clicked)
+        self._offline_box.append(self._offline_lbl)
+        self._offline_box.append(btn_start_svc)
+        self._offline_box.set_visible(False)
+        root.append(self._offline_box)
+
+        # Weekly Focus Card
+        root.append(self._build_weekly_card())
+
+        # Bottom Notebook with 4 Tabs
+        nb = Gtk.Notebook()
+        nb.set_vexpand(True)
+        nb.append_page(self._build_positions_tab(), Gtk.Label(label="持仓与委托"))
+        nb.append_page(self._build_history_tab(), Gtk.Label(label="历史复盘 & R曲线"))
+        self._settings_panel = SettingsPanel(
+            on_save=self._on_save_settings,
+            on_backtest=self._on_run_backtest,
+        )
+        nb.append_page(self._settings_panel, Gtk.Label(label="策略设置 & 5年回测"))
+        nb.append_page(self._build_logs_tab(), Gtk.Label(label="日志与诊断"))
+        root.append(nb)
+
+    def _build_weekly_card(self) -> Gtk.Widget:
+        frame = Gtk.Frame()
+        frame.add_css_class("card-box")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._week_title = Gtk.Label(label="本周状态 · 加载中…")
+        self._week_title.add_css_class("hero-title")
+        self._week_title.set_xalign(0)
+        self._week_title.set_hexpand(True)
+        self._trigger_pill = Gtk.Label(label="待试算")
+        self._trigger_pill.add_css_class("pill")
+        self._trigger_pill.add_css_class("pill-info")
+        top.append(self._week_title)
+        top.append(self._trigger_pill)
+        box.append(top)
+
+        self._signal_line = Gtk.Label(label="基准（上周五收盘）：—   |   USO 实时价：—   |   下次评估：—")
+        self._signal_line.set_xalign(0)
+        self._signal_line.add_css_class("mono")
+        box.append(self._signal_line)
+
+        self._contract_line = Gtk.Label(label="拟选合约：点击「立即拉链试算」读取实时期权链与 1R 手数")
+        self._contract_line.set_xalign(0)
+        self._contract_line.set_wrap(True)
+        self._contract_line.add_css_class("mono")
+        box.append(self._contract_line)
+
+        # 5-step progress strip + action buttons
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        steps_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        steps_box.set_hexpand(True)
+        self._step_labels: list[Gtk.Label] = []
+        for nm in ("1.等待", "2.评估", "3.挂单", "4.持仓", "5.平仓"):
+            lb = Gtk.Label(label=nm)
+            lb.add_css_class("step-idle")
+            steps_box.append(lb)
+            self._step_labels.append(lb)
+        bottom.append(steps_box)
+
+        self._eval_btn = Gtk.Button(label="立即拉链试算")
+        self._eval_btn.connect("clicked", self._on_evaluate_clicked)
+        self._prev_btn = Gtk.Button(label="Schwab 预演")
+        self._prev_btn.connect("clicked", self._on_preview_clicked)
+        self._enter_btn = Gtk.Button(label="手动执行")
+        self._enter_btn.add_css_class("suggested-action")
+        self._enter_btn.connect("clicked", self._on_enter_now_clicked)
+
+        bottom.append(self._eval_btn)
+        bottom.append(self._prev_btn)
+        bottom.append(self._enter_btn)
+        box.append(bottom)
+
+        frame.set_child(box)
+        return frame
+
+    def _build_positions_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        self._pos_summary = Gtk.Label(label="当前无活跃持仓。")
+        self._pos_summary.set_xalign(0)
+        self._pos_summary.set_wrap(True)
+        self._pos_summary.add_css_class("mono")
+        box.append(self._pos_summary)
+
+        self._profit_bar = Gtk.ProgressBar()
+        self._profit_bar.set_show_text(True)
+        self._profit_bar.set_text("盈利进度：—")
+        box.append(self._profit_bar)
+
+        lbl = Gtk.Label(label="本周委托与追价记录")
+        lbl.set_xalign(0)
+        lbl.add_css_class("section-title")
+        box.append(lbl)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        self._orders_tv = Gtk.TextView(editable=False, cursor_visible=False)
+        self._orders_tv.add_css_class("mono")
+        sc.set_child(self._orders_tv)
+        box.append(sc)
+        return box
+
+    def _build_history_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.append(Gtk.Label(label="查看账本："))
+        self._hist_dd = Gtk.DropDown.new_from_strings(["PAPER（模拟盘）", "LIVE（实盘）", "DRY_RUN（观察）"])
+        self._hist_dd.connect("notify::selected", self._on_hist_mode_changed)
+        top.append(self._hist_dd)
+        btn_ref = Gtk.Button(label="刷新历史")
+        btn_ref.connect("clicked", lambda *_: self._refresh_history_async())
+        top.append(btn_ref)
+        box.append(top)
+
+        kpi_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._kpi_labels: dict[str, Gtk.Label] = {}
+        for k, title in [
+            ("trades", "已平仓笔数"), ("win_rate", "胜率"), ("total_r", "累计 R"),
+            ("mdd_r", "最大回撤"), ("pf", "总盈亏比 PF"), ("streak", "当前连亏"),
+        ]:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            card.add_css_class("kpi-card")
+            card.set_hexpand(True)
+            t = Gtk.Label(label=title)
+            t.add_css_class("muted")
+            t.set_xalign(0)
+            v = Gtk.Label(label="—")
+            v.add_css_class("kpi-val")
+            v.set_xalign(0)
+            card.append(t)
+            card.append(v)
+            kpi_box.append(card)
+            self._kpi_labels[k] = v
+        box.append(kpi_box)
+
+        self._equity_chart = EquityCurveWidget(height=180)
+        box.append(self._equity_chart)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        self._hist_tv = Gtk.TextView(editable=False, cursor_visible=False)
+        self._hist_tv.add_css_class("mono")
+        sc.set_child(self._hist_tv)
+        box.append(sc)
+        return box
+
+    def _build_logs_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._diag_lbl = Gtk.Label(label="网关诊断：加载中…")
+        self._diag_lbl.set_xalign(0)
+        self._diag_lbl.set_hexpand(True)
+        self._diag_lbl.set_wrap(True)
+        self._diag_lbl.add_css_class("mono")
+        btn_ref = Gtk.Button(label="刷新")
+        btn_ref.connect("clicked", lambda *_: self._refresh_all_async())
+        top.append(self._diag_lbl)
+        top.append(btn_ref)
+        box.append(top)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        self._logs_tv = Gtk.TextView(editable=False, cursor_visible=False)
+        self._logs_tv.add_css_class("mono")
+        sc.set_child(self._logs_tv)
+        box.append(sc)
+        return box
+
+    # ── Async Helpers ──────────────────────────────────────────────────
+
+    def _run_bg(self, fn, on_ok, on_err=None):
+        def worker():
+            try:
+                res = fn()
+                GLib.idle_add(on_ok, res)
+            except Exception as exc:
+                if on_err:
+                    GLib.idle_add(on_err, str(exc))
+                else:
+                    GLib.idle_add(self._show_error, str(exc))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_periodic_poll(self) -> bool:
+        self._refresh_state_async()
+        return True
+
+    def _refresh_all_async(self) -> None:
+        self._refresh_state_async()
+        self._refresh_history_async()
+        self._refresh_events_async()
+
+    def _refresh_state_async(self) -> None:
+        self._run_bg(self.client.state, self._apply_state, self._on_daemon_offline)
+
+    def _refresh_history_async(self) -> None:
+        mode = self._history_mode
+        self._run_bg(lambda: self.client.history(mode), self._apply_history, lambda _: None)
+
+    def _refresh_events_async(self) -> None:
+        self._run_bg(lambda: self.client.recent_events(120), self._apply_events, lambda _: None)
+
+    def _on_daemon_offline(self, err: str) -> None:
+        self._offline_lbl.set_text(f"无法连接后台服务：{err}")
+        self._offline_box.set_visible(True)
+        self._gw_pill.set_text("后台未连")
+        self._set_pill_class(self._gw_pill, "pill-err")
+
+    def _set_pill_class(self, lbl: Gtk.Label, cls: str) -> None:
+        for c in ("pill-ok", "pill-warn", "pill-err", "pill-info"):
+            lbl.remove_css_class(c)
+        lbl.add_css_class(cls)
+
+    def _apply_state(self, st: dict[str, Any]) -> None:
+        self._offline_box.set_visible(False)
+        self._state = st
+        gw = st.get("gateway") or {}
+        settings = st.get("settings") or {}
+        sched = st.get("schedule") or {}
+        cur = st.get("current_cycle")
+        active = st.get("active_cycles") or []
+        ev = st.get("last_evaluation")
+        mtms = st.get("live_mtm") or []
+
+        # Gateway pill
+        if not gw.get("connected"):
+            self._gw_pill.set_text("网关离线")
+            self._set_pill_class(self._gw_pill, "pill-err")
+        elif not gw.get("authorized"):
+            self._gw_pill.set_text("Schwab未授权")
+            self._set_pill_class(self._gw_pill, "pill-err")
+        elif not gw.get("uso_whitelisted") or not gw.get("trading_enabled"):
+            self._gw_pill.set_text("网关就绪(未开USO实盘闸)")
+            self._set_pill_class(self._gw_pill, "pill-warn")
+        else:
+            self._gw_pill.set_text("网关已连 · USO就绪")
+            self._set_pill_class(self._gw_pill, "pill-ok")
+
+        # Sync mode selector
+        mode = settings.get("mode", "DRY_RUN")
+        if mode in MODE_CHOICES:
+            self._suppress_mode_signal = True
+            self._mode_dd.set_selected(MODE_CHOICES.index(mode))
+            self._suppress_mode_signal = False
+
+        paused = bool(settings.get("paused"))
+        self._pause_btn.set_label("恢复自动" if paused else "暂停开仓")
+        self._close_btn.set_sensitive(len(active) > 0)
+
+        if not self._settings_loaded:
+            self._settings_panel.load_values(settings)
+            self._settings_loaded = True
+
+        # Weekly card header & countdown
+        wk = sched.get("week_key", "—")
+        eval_iso = sched.get("eval_dt_et") or "假日休市"
+        exit_iso = sched.get("exit_dt_et") or "—"
+        paused_tag = " · [已暂停开仓]" if paused else ""
+        self._week_title.set_text(
+            f"本周 {wk} · {settings.get('strategy_type', '')} · 模式 {mode}{paused_tag}"
+        )
+
+        # Signal line
+        if ev and ev.get("signal"):
+            sig = ev["signal"]
+            self._signal_line.set_text(
+                f"上周五基准({sig['prev_fri_date']}): ${sig['prev_fri_close']:.2f}  |  "
+                f"USO 实时: ${sig['eval_price']:.2f} ({sig['change_pct']:+.2f}%)  |  "
+                f"评估时间: {eval_iso[:16].replace('T', ' ')} ET"
+            )
+            if sched.get("skip_reason"):
+                self._trigger_pill.set_text(f"假日跳过: {sched['skip_reason']}")
+                self._set_pill_class(self._trigger_pill, "pill-warn")
+            elif sig["triggered"]:
+                self._trigger_pill.set_text("✅ 满足做多条件")
+                self._set_pill_class(self._trigger_pill, "pill-ok")
+            else:
+                self._trigger_pill.set_text("⏸ 未满足（高于上周五）")
+                self._set_pill_class(self._trigger_pill, "pill-warn")
+        else:
+            self._signal_line.set_text(
+                f"基准日: {sched.get('prev_fri_date', '—')}  |  评估: {eval_iso[:16].replace('T', ' ')} ET  |  强平: {exit_iso[:16].replace('T', ' ')} ET"
+            )
+
+        # Contract line
+        if cur and cur.get("state") in ("OPEN", "CLOSING", "CLOSED", "SHORT_CLOSED_LONG_EXPIRING"):
+            legs_txt = (
+                f"{cur.get('short_symbol')} / {cur.get('long_symbol')}"
+                if cur.get("short_symbol") else f"{cur.get('long_symbol')}"
+            )
+            self._contract_line.set_text(
+                f"本周持仓/成交：{legs_txt} · {cur.get('contracts')}手 @ ${cur.get('entry_price') or 0:.2f} · "
+                f"实际1R=${cur.get('actual_max_risk_usd') or 0:.2f} · 状态={cur.get('state')}"
+            )
+        elif ev and ev.get("plan"):
+            p = ev["plan"]
+            sz = ev.get("sizing") or {}
+            if p["strategy_type"] == "bull_put_spread":
+                self._contract_line.set_text(
+                    f"拟选价差：{p['expiration']} ${p['short_strike']:g}P / ${p['long_strike']:g}P (宽${p['width_usd']:g}) · "
+                    f"Mid=${p['combo_mid']:.2f} (Bid/Ask {p['combo_bid']:.2f}/{p['combo_ask']:.2f}, 价差{p['bid_ask_pct']:.1f}%) · "
+                    f"1R预算=${sz.get('risk_budget_usd', 0):.0f} → {sz.get('contracts', 0)}手 "
+                    f"({sz.get('detail', '')})"
+                )
+            else:
+                self._contract_line.set_text(
+                    f"拟选 Call：{p['long_symbol']} · Mid=${p['combo_mid']:.2f} · "
+                    f"1R预算=${sz.get('risk_budget_usd', 0):.0f} → {sz.get('contracts', 0)}手 ({sz.get('detail', '')})"
+                )
+        elif ev:
+            self._contract_line.set_text(f"选腿结果：{ev.get('selection_detail') or '无可用合约'}")
+
+        # 5-step indicator
+        state_name = cur["state"] if cur else "IDLE"
+        stage_map = {
+            "IDLE": 0, "EVALUATING": 1, "SKIPPED_SIGNAL": 1, "SKIPPED_LIQUIDITY": 1,
+            "SKIPPED_LOW_CREDIT": 1, "SKIPPED_BUDGET_TOO_SMALL": 1, "SKIPPED_DRY_RUN": 1,
+            "SKIPPED_HOLIDAY": 1, "SKIPPED_UNFILLED": 2, "ENTERING": 2,
+            "OPEN": 3, "CLOSING": 4, "CLOSED": 5, "CLOSED_EXTERNALLY": 5,
+            "SHORT_CLOSED_LONG_EXPIRING": 5, "ERROR_PAUSED": 3,
+        }
+        cur_idx = stage_map.get(state_name, 0)
+        for i, lb in enumerate(self._step_labels):
+            for c in ("step-idle", "step-active", "step-done"):
+                lb.remove_css_class(c)
+            if i < cur_idx:
+                lb.add_css_class("step-done")
+            elif i == cur_idx and cur_idx < 5:
+                lb.add_css_class("step-active")
+            else:
+                lb.add_css_class("step-idle")
+
+        # Active positions tab
+        if active:
+            lines = []
+            top_cap = 0.0
+            for c in active:
+                m = next((x for x in mtms if x["cycle_id"] == c["id"]), None)
+                mtm_s = (
+                    f"Mark=${m['current_mark']:.2f}  浮盈=${m['pnl_usd']:+.2f} ({m['pnl_r']:+.2f}R)"
+                    if m else "等待下一轮盯市报价…"
+                )
+                if m and m.get("profit_captured_pct") is not None:
+                    top_cap = max(0.0, min(100.0, float(m["profit_captured_pct"])))
+                lines.append(
+                    f"[{c['mode']}] {c['week_key']} {c['strategy_type']} {c['contracts']}手 | "
+                    f"{c.get('short_symbol') or ''} / {c.get('long_symbol')} | 开仓=${c['entry_price']:.2f} | {mtm_s}"
+                )
+            self._pos_summary.set_text("\n".join(lines))
+            self._profit_bar.set_fraction(top_cap / 100.0)
+            self._profit_bar.set_text(f"权利金已落袋：{top_cap:.1f}%（止盈线 {settings.get('profit_take_pct', 85)}%）")
+        else:
+            self._pos_summary.set_text("当前无活跃持仓。")
+            self._profit_bar.set_fraction(0.0)
+            self._profit_bar.set_text("当前空仓")
+
+        # Orders table text
+        attempts = st.get("order_attempts") or []
+        if attempts:
+            ol = []
+            for a in attempts:
+                fp = f"${a['fill_price']:.2f}" if a.get("fill_price") else "-"
+                sl_tag = "[单腿]" if a.get("single_leg") else ""
+                ol.append(
+                    f"{a['ts']}  {a['side']:<5}  {a['status']:<10}  {a.get('order_type') or '-':<11}  "
+                    f"qty={a.get('quantity') or 0}  lim=${a.get('limit_price') or 0:.2f}  "
+                    f"fill={fp}  {sl_tag}  {a.get('detail') or ''}"
+                )
+            self._orders_tv.get_buffer().set_text("\n".join(ol))
+        else:
+            self._orders_tv.get_buffer().set_text("本周暂无委托记录。")
+
+        # Diagnostics
+        self._diag_lbl.set_text(
+            f"Gateway: {gw.get('gateway_url')} | connected={gw.get('connected')} | authorized={gw.get('authorized')} | "
+            f"trading_enabled={gw.get('trading_enabled')} | USO_whitelisted={gw.get('uso_whitelisted')} | "
+            f"account={gw.get('account_hash') or '未选'} | NLV={gw.get('account_nlv') or '—'} | "
+            f"now_et={st.get('now_et')} | market_open={st.get('market_open')}"
+        )
+
+    def _apply_history(self, data: dict[str, Any]) -> None:
+        self._kpi_labels["trades"].set_text(str(data.get("closed_trades", 0)))
+        self._kpi_labels["win_rate"].set_text(f"{data.get('win_rate_pct', 0):.1f}%")
+        self._kpi_labels["total_r"].set_text(f"{data.get('total_r', 0):+.2f}R")
+        self._kpi_labels["mdd_r"].set_text(f"{data.get('max_drawdown_r', 0):.2f}R")
+        self._kpi_labels["pf"].set_text(f"{data.get('profit_factor', 0):.2f}")
+        self._kpi_labels["streak"].set_text(str(data.get("consecutive_losses", 0)))
+
+        pts = [(p["week"], float(p["cum_r"])) for p in (data.get("equity_curve") or [])]
+        self._equity_chart.set_data(pts, title=f"累计收益曲线 ({data.get('mode', '')})")
+
+        cycles = data.get("cycles") or []
+        if not cycles:
+            self._hist_tv.get_buffer().set_text("该模式下暂无历史周记录。")
+            return
+        header = f"{'周次':<10} {'状态':<24} {'策略':<16} {'手数':>4} {'开仓':>7} {'平仓':>7} {'盈亏$':>9} {'盈亏R':>8}  原因"
+        lines = [header, "-" * 102]
+        for c in cycles:
+            ep = f"${c['entry_price']:.2f}" if c.get("entry_price") is not None else "—"
+            xp = f"${c['exit_price']:.2f}" if c.get("exit_price") is not None else "—"
+            pu = f"{c['realized_pnl_usd']:+.2f}" if c.get("realized_pnl_usd") is not None else "—"
+            pr = f"{c['realized_pnl_r']:+.2f}R" if c.get("realized_pnl_r") is not None else "—"
+            rs = c.get("exit_reason") or c.get("skip_reason") or ""
+            lines.append(
+                f"{c['week_key']:<10} {c['state']:<24} {c['strategy_type']:<16} "
+                f"{int(c.get('contracts') or 0):>4} {ep:>7} {xp:>7} {pu:>9} {pr:>8}  {rs}"
+            )
+        self._hist_tv.get_buffer().set_text("\n".join(lines))
+
+    def _apply_events(self, events: list[dict[str, Any]]) -> None:
+        lines = [f"{e['ts']} [{e['level']:<5}] ({e['kind']}) {e['message']}" for e in events]
+        self._logs_tv.get_buffer().set_text("\n".join(lines) if lines else "暂无事件日志。")
+
+    # ── User Actions ───────────────────────────────────────────────────
+
+    def _show_error(self, msg: str) -> None:
+        dlg = Gtk.AlertDialog(message="操作失败", detail=msg)
+        dlg.show(self)
+
+    def _show_info(self, title: str, detail: str) -> None:
+        dlg = Gtk.AlertDialog(message=title, detail=detail)
+        dlg.show(self)
+
+    def _confirm(self, title: str, detail: str, on_yes) -> None:
+        dlg = Gtk.AlertDialog(message=title, detail=detail, buttons=["取消", "确认"])
+        dlg.set_cancel_button(0)
+        dlg.set_default_button(1)
+        def cb(dialog, result):
+            try:
+                idx = dialog.choose_finish(result)
+            except Exception:
+                return
+            if idx == 1:
+                on_yes()
+        dlg.choose(self, None, cb)
+
+    def _on_start_daemon_clicked(self, *_args) -> None:
+        def do():
+            ok, msg = start_systemd_daemon()
+            if not ok:
+                raise RuntimeError(msg)
+            return msg
+        self._run_bg(do, lambda _: GLib.timeout_add(1200, lambda: (self._refresh_all_async(), False)[1]))
+
+    def _on_mode_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        if self._suppress_mode_signal:
+            return
+        idx = dd.get_selected()
+        if not (0 <= idx < len(MODE_CHOICES)):
+            return
+        new_mode = MODE_CHOICES[idx]
+        cur_mode = ((self._state or {}).get("settings") or {}).get("mode", "DRY_RUN")
+        if new_mode == cur_mode:
+            return
+        if new_mode == "LIVE":
+            gw = (self._state or {}).get("gateway") or {}
+            warn = (
+                f"即将切换至【实盘自动模式 (LIVE)】！\n"
+                f"网关总闸 trading_enabled = {gw.get('trading_enabled')}\n"
+                f"USO 白名单 = {gw.get('uso_whitelisted')}\n"
+                f"确认开启实盘自动执行吗？（若周三窗口已过，本周不会回溯补单）"
+            )
+            def revert():
+                self._suppress_mode_signal = True
+                self._mode_dd.set_selected(MODE_CHOICES.index(cur_mode))
+                self._suppress_mode_signal = False
+            dlg = Gtk.AlertDialog(message="确认切入实盘模式", detail=warn, buttons=["取消", "确认切入 LIVE"])
+            dlg.set_cancel_button(0)
+            def cb(dialog, result):
+                try:
+                    choice = dialog.choose_finish(result)
+                except Exception:
+                    revert()
+                    return
+                if choice == 1:
+                    self._run_bg(lambda: self.client.save_settings({"mode": "LIVE"}), lambda _: self._refresh_all_async())
+                else:
+                    revert()
+            dlg.choose(self, None, cb)
+        else:
+            self._run_bg(lambda: self.client.save_settings({"mode": new_mode}), lambda _: self._refresh_all_async())
+
+    def _on_pause_toggle(self, *_args) -> None:
+        paused = bool(((self._state or {}).get("settings") or {}).get("paused"))
+        fn = self.client.resume if paused else self.client.pause
+        self._run_bg(fn, lambda _: self._refresh_all_async())
+
+    def _on_evaluate_clicked(self, *_args) -> None:
+        self._eval_btn.set_sensitive(False)
+        def done(_res):
+            self._eval_btn.set_sensitive(True)
+            self._refresh_all_async()
+        def err(msg):
+            self._eval_btn.set_sensitive(True)
+            self._show_error(msg)
+        self._run_bg(self.client.evaluate_now, done, err)
+
+    def _on_preview_clicked(self, *_args) -> None:
+        self._prev_btn.set_sensitive(False)
+        def done(res):
+            self._prev_btn.set_sensitive(True)
+            self._refresh_all_async()
+            self._show_info("Schwab 预演结果 (Preview)", json.dumps(res.get("preview"), ensure_ascii=False, indent=2)[:1800])
+        def err(msg):
+            self._prev_btn.set_sensitive(True)
+            self._show_error(msg)
+        self._run_bg(self.client.preview, done, err)
+
+    def _on_enter_now_clicked(self, *_args) -> None:
+        # Always pull fresh evaluation first before confirmation popup
+        def after_eval(ev):
+            mode = ((self._state or {}).get("settings") or {}).get("mode", "DRY_RUN")
+            plan = ev.get("plan")
+            sz = ev.get("sizing") or {}
+            if not plan or not sz.get("ok"):
+                self._show_error(ev.get("selection_detail") or sz.get("detail") or "当前无有效合约方案可开仓。")
+                return
+            detail = (
+                f"模式：{mode}\n"
+                f"标的现价：${ev['spot']:.2f}（上周五 ${ev['signal']['prev_fri_close']:.2f}）\n"
+                f"合约：{plan.get('short_symbol') or ''} / {plan['long_symbol']}\n"
+                f"数量：{sz['contracts']} 手 · 拟挂价 Mid=${plan['combo_mid']:.2f}\n"
+                f"实际最大风险 1R：${sz['actual_max_risk_usd']:.2f}\n\n"
+                f"确认立即执行吗？"
+            )
+            p_hash = plan["plan_hash"]
+            self._confirm("确认手动执行开仓", detail, lambda: self._run_bg(
+                lambda: self.client.enter_now(p_hash),
+                lambda r: (self._refresh_all_async(), self._show_info("执行结果", json.dumps(r, ensure_ascii=False, indent=2))),
+            ))
+        self._run_bg(self.client.evaluate_now, after_eval)
+
+    def _on_close_now_clicked(self, *_args) -> None:
+        self._confirm(
+            "确认一键平仓",
+            "将立即对当前活跃持仓发起强平限价追价单（必要时单腿买平空头 Put）。确认执行？",
+            lambda: self._run_bg(
+                lambda: self.client.close_now(),
+                lambda r: (self._refresh_all_async(), self._show_info("平仓结果", json.dumps(r, ensure_ascii=False, indent=2))),
+            ),
+        )
+
+    def _on_hist_mode_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        modes = ["PAPER", "LIVE", "DRY_RUN"]
+        idx = dd.get_selected()
+        if 0 <= idx < len(modes):
+            self._history_mode = modes[idx]
+            self._refresh_history_async()
+
+    def _on_save_settings(self, vals: dict[str, Any]) -> None:
+        def ok(saved):
+            self._settings_panel.load_values(saved)
+            self._settings_panel.set_status("✅ 设置已保存并热生效。", is_error=False)
+            self._refresh_all_async()
+        def err(msg):
+            self._settings_panel.set_status(f"❌ 保存失败：{msg}", is_error=True)
+        self._run_bg(lambda: self.client.save_settings(vals), ok, err)
+
+    def _on_run_backtest(self, vals: dict[str, Any], iv_mult: float, hold_fri: bool) -> None:
+        self._settings_panel.set_status("正在用本地 5 年日线跑 Black-Scholes 近似回测…", is_error=False)
+        def ok(rep):
+            self._settings_panel.set_status("✅ 回测完成。", is_error=False)
+            self._show_backtest_dialog(rep)
+        def err(msg):
+            self._settings_panel.set_status(f"❌ 回测失败：{msg}", is_error=True)
+        self._run_bg(lambda: self.client.run_backtest(vals, iv_hv_multiplier=iv_mult, hold_spread_to_expiry=hold_fri), ok, err)
+
+    def _show_backtest_dialog(self, rep: dict[str, Any]) -> None:
+        win = Gtk.Window(transient_for=self, modal=True, title="5 年日线 Black-Scholes 理论近似回测")
+        win.set_default_size(680, 440)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        sub = Gtk.Label(
+            label=f"区间：{rep['date_range']} · 策略：{rep['strategy_type']} · IV/HV={rep['iv_hv_multiplier']:.2f} · "
+                  f"{'持有至周五到期' if rep['hold_spread_to_expiry'] else '周四尾盘平仓'}（日线理论近似）"
+        )
+        sub.set_xalign(0)
+        sub.add_css_class("muted")
+        box.append(sub)
+
+        lines = [f"{'统计窗口':<14} {'笔数':>4} {'胜率':>7} {'累计R':>8} {'最大回撤':>8} {'PF':>6} {'单笔最差':>8}", "-" * 66]
+        for w in rep.get("windows") or []:
+            lines.append(
+                f"{w['label']:<14} {w['trades']:>4} {w['win_rate_pct']:>6.1f}% "
+                f"{w['total_r']:>+7.2f}R {w['max_drawdown_r']:>7.2f}R {w['profit_factor']:>6.2f} {w['worst_trade_r']:>+7.2f}R"
+            )
+        tv = Gtk.TextView(editable=False, cursor_visible=False)
+        tv.add_css_class("mono")
+        tv.get_buffer().set_text("\n".join(lines))
+        box.append(tv)
+
+        chart = EquityCurveWidget(height=190)
+        pts = [(str(d), float(r)) for d, r in (rep.get("equity_curve") or [])]
+        chart.set_data(pts, title="回测累计收益曲线 (R)")
+        box.append(chart)
+
+        win.set_child(box)
+        win.present()
