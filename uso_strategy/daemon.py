@@ -811,11 +811,11 @@ class UsoStrategyDaemon:
                             existing = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL)
                             # Allow makeup for any Wednesday miss EXCEPT already-verified SKIPPED_SIGNAL / SKIPPED_HOLIDAY
                             if existing is None or existing["state"] not in ("SKIPPED_SIGNAL", "SKIPPED_HOLIDAY"):
-                                self._thu_makeup_attempted.add(mk_key)
                                 try:
                                     await asyncio.to_thread(self.execute_entry_sync, manual=False, thu_makeup=True)
+                                    self._thu_makeup_attempted.add(mk_key)
                                 except Exception as exc:
-                                    self._emit_event("ERROR", "thu_makeup_error", f"[策略1·周四补单] 自动补单异常：{exc}", notify=True, urgent=True)
+                                    self._emit_event("ERROR", "thu_makeup_error", f"[策略1·周四补单] 自动补单异常（将稍后重试）：{exc}", notify=True, urgent=True)
 
             # 3. Strategy 2 (Crude Oil Futures) auto-entry window
             if self.settings.s2_enabled:

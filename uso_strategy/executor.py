@@ -106,6 +106,7 @@ class GatewayBridge:
                 info["uso_whitelisted"] = SYMBOL in wl
                 s2_u = s2_symbol.upper()
                 info["s2_whitelisted"] = (s2_u in wl) or (s2_u.lstrip("/") in wl)
+            tv_queried = False
             try:
                 tv_st = self.trading.tradovate_status()
                 info["tradovate_authorized"] = bool(tv_st.get("authorized"))
@@ -114,6 +115,7 @@ class GatewayBridge:
                     info["tradovate_account"] = str(tv_st["account_name"])
                 if info["tradovate_authorized"]:
                     tv_accts = self.trading.tradovate_accounts(cash_balance=True)
+                    tv_queried = True
                     target_tv = info["tradovate_account"]
                     chosen = None
                     for a in tv_accts or []:
@@ -131,7 +133,17 @@ class GatewayBridge:
                 pass
             if info["authorized"]:
                 try:
-                    accts = self.trading.get("/accounts")
+                    # Respect schwab-gateway per-client 500ms minimum spacing between trading reads
+                    if tv_queried:
+                        time.sleep(0.55)
+                    try:
+                        accts = self.trading.get("/accounts")
+                    except Exception as first_exc:
+                        if "间隔过短" in str(first_exc) or "500 ms" in str(first_exc) or "429" in str(first_exc):
+                            time.sleep(0.6)
+                            accts = self.trading.get("/accounts")
+                        else:
+                            raise
                     parsed_accts = []
                     for a in accts or []:
                         sec = a.get("securitiesAccount") if isinstance(a, dict) else None
