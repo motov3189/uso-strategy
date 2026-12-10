@@ -14,6 +14,7 @@ from gi.repository import GLib, Gtk
 from ..calendar import ET
 from .chart import EquityCurveWidget
 from .client import DaemonClient, DaemonClientError, start_systemd_daemon
+from .kelly_view import KellyAdvisorPanel
 from .settings_view import SettingsPanel
 
 CSS = b"""
@@ -132,18 +133,20 @@ class MainWindow(Gtk.ApplicationWindow):
         cards_row.append(self._build_s2_card())
         root.append(cards_row)
 
-        # Bottom Notebook with 4 Tabs
-        nb = Gtk.Notebook()
-        nb.set_vexpand(True)
-        nb.append_page(self._build_positions_tab(), Gtk.Label(label="持仓与委托"))
-        nb.append_page(self._build_history_tab(), Gtk.Label(label="历史复盘 & R曲线"))
+        # Bottom Notebook with 5 Tabs
+        self._nb = Gtk.Notebook()
+        self._nb.set_vexpand(True)
+        self._nb.append_page(self._build_positions_tab(), Gtk.Label(label="持仓与委托"))
+        self._nb.append_page(self._build_history_tab(), Gtk.Label(label="历史复盘 & R曲线"))
+        self._kelly_panel = KellyAdvisorPanel(on_apply_tier=self._on_apply_kelly_tier)
+        self._nb.append_page(self._kelly_panel, Gtk.Label(label="凯利仓位参考"))
         self._settings_panel = SettingsPanel(
             on_save=self._on_save_settings,
             on_backtest=self._on_run_backtest,
         )
-        nb.append_page(self._settings_panel, Gtk.Label(label="策略设置 & 5年回测"))
-        nb.append_page(self._build_logs_tab(), Gtk.Label(label="日志与诊断"))
-        root.append(nb)
+        self._nb.append_page(self._settings_panel, Gtk.Label(label="策略设置 & 5年回测"))
+        self._nb.append_page(self._build_logs_tab(), Gtk.Label(label="日志与诊断"))
+        root.append(self._nb)
 
     def _build_weekly_card(self) -> Gtk.Widget:
         frame = Gtk.Frame()
@@ -464,6 +467,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self._settings_loaded:
             self._settings_panel.load_values(settings)
             self._settings_loaded = True
+        self._kelly_panel.sync_from_state(st)
 
         # Weekly card header & countdown (Strategy 1)
         wk = sched.get("week_key", "—")
@@ -634,7 +638,7 @@ class MainWindow(Gtk.ApplicationWindow):
         # Diagnostics
         self._diag_lbl.set_text(
             f"Schwab: authorized={gw.get('authorized')} | USO_wl={gw.get('uso_whitelisted')} | acct={gw.get('account_hash') or '未选'} (NLV={gw.get('account_nlv') or '—'})\n"
-            f"Tradovate: authorized={gw.get('tradovate_authorized')} | env={gw.get('tradovate_env') or '—'} | acct={gw.get('tradovate_account') or '—'} | {settings.get('s2_symbol','/MCL')}_wl={gw.get('s2_whitelisted')}\n"
+            f"Tradovate: authorized={gw.get('tradovate_authorized')} | env={gw.get('tradovate_env') or '—'} | acct={gw.get('tradovate_account') or '—'} (NLV={gw.get('tradovate_nlv') or '—'}) | {settings.get('s2_symbol','/MCL')}_wl={gw.get('s2_whitelisted')}\n"
             f"Gateway: {gw.get('gateway_url')} | trading_enabled={gw.get('trading_enabled')} | now_et={st.get('now_et')} | market_open={st.get('market_open')}"
         )
 
@@ -774,11 +778,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 self._show_error(sz.get("detail") or "当前策略 2 仓位校验未通过。")
                 return
             sl_txt = f"${plan['stop_price']:.2f}" if plan.get("stop_price") else "无硬止损"
+            tp_txt = f"${plan['take_profit_price']:.2f}" if plan.get("take_profit_price") else "无固定止盈（拿到收盘）"
             detail = (
                 f"策略 2（原油期货）· 模式：{mode}\n"
                 f"合约：{plan['contract_symbol']}（{plan['symbol']}，${plan['multiplier']:.0f}/点）\n"
                 f"当前价：${ev['spot']:.2f}（上周五 ${ev['signal']['prev_fri_close']:.2f}）\n"
-                f"保护止损：{sl_txt}（ATR14=${plan['atr14_usd']:.2f}）\n"
+                f"止盈 (OCO)：{tp_txt}  |  保护止损 (OCO)：{sl_txt}（ATR14=${plan['atr14_usd']:.2f}）\n"
                 f"数量：{sz['contracts']} 手 · 实际 1R 风险：${sz['actual_max_risk_usd']:.2f}\n\n"
                 f"确认立即执行策略 2 做多吗？"
             )
@@ -848,6 +853,20 @@ class MainWindow(Gtk.ApplicationWindow):
             self._history_strategy = strats[idx]
             self._refresh_history_async()
 
+    def _on_apply_kelly_tier(self, tier: dict[str, Any]) -> None:
+        cur = self._settings_panel.collect_values()
+        new_budget = max(100.0, min(500000.0, round(float(tier["budget_usd"]), 0)))
+        rec_qty = max(1, int(tier["contracts"]))
+        new_max_c = min(50, max(int(cur.get("s2_max_contracts") or 5), rec_qty))
+        cur["s2_risk_fixed_usd"] = new_budget
+        cur["s2_max_contracts"] = new_max_c
+        self._settings_panel.load_values(cur)
+        self._settings_panel.set_status(
+            f"已预填【{tier['label']}（{tier['frac_label']} · {tier['f_pct']:.2f}%）】：预算 ${new_budget:,.0f} / 手数上限 {new_max_c} 手。请核对后点击「保存并热生效」。",
+            is_error=False,
+        )
+        self._nb.set_current_page(3)
+
     def _on_save_settings(self, vals: dict[str, Any]) -> None:
         def ok(saved):
             self._settings_panel.load_values(saved)
@@ -862,6 +881,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self._settings_panel.set_status(f"正在用本地 5 年日线跑 {lbl} 回测…", is_error=False)
         def ok(rep):
             self._settings_panel.set_status(f"✅ {lbl} 回测完成。", is_error=False)
+            ks = rep.get("kelly_summary") or {}
+            if strategy == "s2" and ks.get("full_kelly_conservative_pct"):
+                self._kelly_panel.set_base_kelly_pct(float(ks["full_kelly_conservative_pct"]))
             self._show_backtest_dialog(rep)
         def err(msg):
             self._settings_panel.set_status(f"❌ 回测失败：{msg}", is_error=True)
@@ -893,6 +915,16 @@ class MainWindow(Gtk.ApplicationWindow):
                 f"{w['label']:<14} {w['trades']:>4} {w['win_rate_pct']:>6.1f}% "
                 f"{w['total_r']:>+7.2f}R {w['max_drawdown_r']:>7.2f}R {w['profit_factor']:>6.2f} {w['worst_trade_r']:>+7.2f}R"
             )
+        ks = rep.get("kelly_summary") or {}
+        if ks:
+            fk_cons = float(ks.get("full_kelly_conservative_pct") or 0.0)
+            fk_all = float(ks.get("full_kelly_all_pct") or 0.0)
+            lines.extend([
+                "",
+                f"凯利体检（保守基准=剔除2026）：全凯利 {fk_cons:.1f}%（含2026: {fk_all:.1f}%） · "
+                f"历史最大连亏 {ks.get('max_consecutive_losses', 0)} 笔（最痛 {ks.get('worst_streak_r', 0.0):+.2f}R）",
+                f"建议仓位 1R 占比：稳健(1/16) {fk_cons/16:.2f}%  |  推荐(1/8) {fk_cons/8:.2f}%  |  进取(1/4) {fk_cons/4:.2f}%",
+            ])
         tv = Gtk.TextView(editable=False, cursor_visible=False)
         tv.add_css_class("mono")
         tv.get_buffer().set_text("\n".join(lines))

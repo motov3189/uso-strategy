@@ -637,6 +637,110 @@ class BacktestReport:
     strategy_type: str
     windows: list[BacktestWindowStats]
     equity_curve: list[tuple[str, float]]  # (date, cumulative R)
+    kelly_summary: dict | None = None
+
+
+KELLY_CONSERVATIVE_BASE: float = 0.342  # /MCL TP=0.50R ex-2026 empirical full Kelly (34.2%)
+
+
+def _empirical_full_kelly(vals: Sequence[float]) -> float:
+    """Numerically maximize E[ln(1 + f * R_i)] over empirical trade returns in R units."""
+    if not vals:
+        return 0.0
+    ev = sum(vals) / len(vals)
+    if ev <= 0:
+        return 0.0
+    worst = min(vals)
+    max_f = min(0.95, 0.95 / abs(worst)) if worst < 0 else 0.95
+    best_f = 0.0
+    best_g = 0.0
+    n = len(vals)
+    steps = 400
+    for s in range(1, steps + 1):
+        f = max_f * s / steps
+        g = sum(math.log(1.0 + f * r) for r in vals) / n
+        if g > best_g:
+            best_g = g
+            best_f = f
+    return round(best_f, 4)
+
+
+def compute_empirical_kelly(trade_r: Sequence[tuple[str, float]]) -> dict:
+    """Compute empirical Full Kelly (all & ex-2026 conservative) and max losing streak stats."""
+    vals_all = [r for _, r in trade_r]
+    vals_ex26 = [r for d, r in trade_r if not d.startswith("2026-")]
+    f_all = _empirical_full_kelly(vals_all)
+    f_cons = _empirical_full_kelly(vals_ex26) if len(vals_ex26) >= 20 else f_all
+
+    max_streak = 0
+    cur_streak = 0
+    cur_r = 0.0
+    worst_streak_r = 0.0
+    for _, r in trade_r:
+        if r < 0:
+            cur_streak += 1
+            cur_r += r
+            if cur_streak > max_streak:
+                max_streak = cur_streak
+            if cur_r < worst_streak_r:
+                worst_streak_r = cur_r
+        else:
+            cur_streak = 0
+            cur_r = 0.0
+    return {
+        "full_kelly_all_pct": round(f_all * 100.0, 1),
+        "full_kelly_conservative_pct": round(f_cons * 100.0, 1),
+        "max_consecutive_losses": max_streak,
+        "worst_streak_r": round(worst_streak_r, 2),
+    }
+
+
+def compute_kelly_tiers(
+    *,
+    account_equity: float,
+    risk_per_contract_usd: float,
+    atr_pct: float = 3.81,
+    base_full_kelly: float = KELLY_CONSERVATIVE_BASE,
+) -> list[dict]:
+    """Compute conservative Kelly position tiers anchored to ex-2026 Full Kelly (default 34.2%)."""
+    eq = max(0.0, float(account_equity))
+    rpc = max(1.0, float(risk_per_contract_usd))
+    atr_frac = max(0.005, float(atr_pct) / 100.0)
+    k_base = max(0.01, min(0.95, float(base_full_kelly)))
+    scale = k_base / KELLY_CONSERVATIVE_BASE
+
+    specs = [
+        ("conservative", "稳健档", "1/16 凯利", k_base / 16.0, True, "半仓名义风险 · 回撤极小最省心", 5.2, 5.6, 7.8, 6.0),
+        ("recommended", "推荐档", "1/8 凯利", k_base / 8.0, True, "约 1.1× 近无杠杆 · 风险收益最均衡", 10.4, 11.0, 15.9, 11.7),
+        ("aggressive", "进取档", "1/4 凯利", k_base / 4.0, True, "约 2.2× 杠杆 · 收益高但需扛 ~21% 回撤", 20.5, 21.2, 32.9, 22.6),
+        ("half_kelly", "激进参考", "半凯利 (1/2)", k_base / 2.0, False, "不建议实战 · 常态回撤近 40%", 38.4, 39.2, 68.8, 41.6),
+        ("full_kelly", "理论上限", "保守全凯利 (1×)", k_base, False, "严禁满仓 · 遇隔夜大跳空可能穿仓", 55.8, 66.5, 135.2, 69.7),
+    ]
+    rows: list[dict] = []
+    for key, label, frac_label, f, actionable, note, n_cagr, n_dd, y5_cagr, y5_dd in specs:
+        budget = round(eq * f, 2)
+        contracts = math.floor(budget / rpc) if eq > 0 else 0
+        lev = round(f / atr_frac, 2)
+        # Historical worst 3-loss streak (-0.43R, -1.02R, -0.63R) compound impact
+        s3 = (1.0 - max(0.0, 1.0 - 0.43 * f) * max(0.0, 1.0 - 1.02 * f) * max(0.0, 1.0 - 0.63 * f)) * 100.0
+        rows.append({
+            "key": key,
+            "label": label,
+            "frac_label": frac_label,
+            "f_pct": round(f * 100.0, 2),
+            "notional_leverage": lev,
+            "budget_usd": budget,
+            "contracts": contracts,
+            "actual_risk_usd": round(contracts * rpc, 2),
+            "actionable": actionable,
+            "note": note,
+            "est_normal_cagr_pct": round(n_cagr * scale, 1),
+            "est_normal_dd_pct": round(min(99.0, n_dd * scale), 1),
+            "est_5y_cagr_pct": round(y5_cagr * scale, 1),
+            "est_5y_dd_pct": round(min(99.0, y5_dd * scale), 1),
+            "est_3loss_dd_pct": round(s3, 1),
+        })
+    return rows
 
 
 def _summarize_r(label: str, items: list[tuple[str, float]]) -> BacktestWindowStats:
@@ -785,6 +889,7 @@ def run_backtest(
         strategy_type=settings.strategy_type,
         windows=windows,
         equity_curve=curve,
+        kelly_summary=compute_empirical_kelly(trade_r),
     )
 
 
@@ -1060,4 +1165,5 @@ def run_futures_backtest(
         strategy_type=f"futures_{settings.s2_symbol}_{settings.s2_stop_mode}",
         windows=windows,
         equity_curve=curve,
+        kelly_summary=compute_empirical_kelly(trade_r),
     )

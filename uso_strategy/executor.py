@@ -83,6 +83,7 @@ class GatewayBridge:
             "tradovate_authorized": False,
             "tradovate_env": "",
             "tradovate_account": tv_account or "",
+            "tradovate_nlv": None,
             "account_hash": configured_account_hash or "",
             "account_nlv": None,
             "accounts": [],
@@ -111,6 +112,21 @@ class GatewayBridge:
                 info["tradovate_env"] = str(tv_st.get("env") or "")
                 if not info["tradovate_account"] and tv_st.get("account_name"):
                     info["tradovate_account"] = str(tv_st["account_name"])
+                if info["tradovate_authorized"]:
+                    tv_accts = self.trading.tradovate_accounts(cash_balance=True)
+                    target_tv = info["tradovate_account"]
+                    chosen = None
+                    for a in tv_accts or []:
+                        if isinstance(a, dict) and (not target_tv or str(a.get("name") or "") == target_tv):
+                            chosen = a
+                            break
+                    if chosen is None and tv_accts and isinstance(tv_accts[0], dict):
+                        chosen = tv_accts[0]
+                    if chosen is not None:
+                        cb = chosen.get("cashBalance") if isinstance(chosen.get("cashBalance"), dict) else {}
+                        nlv_v = cb.get("netLiq") if cb.get("netLiq") is not None else chosen.get("netLiq")
+                        if nlv_v is not None:
+                            info["tradovate_nlv"] = round(float(nlv_v), 2)
             except Exception:
                 pass
             if info["authorized"]:

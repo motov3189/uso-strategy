@@ -8,7 +8,8 @@ from uso_strategy.calendar import ET, futures_week_schedule
 from uso_strategy.config import DaemonConfig, Settings
 from uso_strategy.daemon import UsoStrategyDaemon
 from uso_strategy.engine import (
-    DailyBar, build_futures_plan, compute_atr14, discover_futures_csv,
+    DailyBar, build_futures_plan, compute_atr14, compute_empirical_kelly,
+    compute_kelly_tiers, discover_futures_csv,
     evaluate_futures_exit, load_daily_bars_csv, run_futures_backtest,
 )
 from uso_strategy.executor import OrderExecutor
@@ -105,6 +106,22 @@ def test_run_futures_backtest_on_real_5y_cl_csv():
     assert full.trades >= 110
     assert full.total_r > 10.0
     assert full.win_rate_pct > 60.0
+    assert rep.kelly_summary is not None
+    assert 20.0 < rep.kelly_summary["full_kelly_conservative_pct"] < 60.0
+    assert rep.kelly_summary["max_consecutive_losses"] <= 5
+
+
+def test_compute_kelly_tiers_anchored_to_34_2_pct():
+    tiers = compute_kelly_tiers(account_equity=50000.0, risk_per_contract_usd=314.0, atr_pct=3.81)
+    by_k = {t["key"]: t for t in tiers}
+    assert by_k["conservative"]["f_pct"] == pytest.approx(2.14, abs=0.02)
+    assert by_k["conservative"]["contracts"] == 3
+    assert by_k["recommended"]["f_pct"] == pytest.approx(4.28, abs=0.02)
+    assert by_k["recommended"]["contracts"] == 6
+    assert by_k["aggressive"]["f_pct"] == pytest.approx(8.55, abs=0.02)
+    assert by_k["aggressive"]["contracts"] == 13
+    assert by_k["full_kelly"]["f_pct"] == pytest.approx(34.2, abs=0.05)
+    assert by_k["full_kelly"]["actionable"] is False
 
 
 class FakeDualBridge:
@@ -239,6 +256,22 @@ def test_run_futures_backtest_on_real_5y_mcl_csv():
     assert full.trades >= 110
     assert full.total_r > 10.0
     assert full.win_rate_pct > 60.0
+    assert rep.kelly_summary is not None
+    assert 20.0 < rep.kelly_summary["full_kelly_conservative_pct"] < 60.0
+    assert rep.kelly_summary["max_consecutive_losses"] <= 5
+
+
+def test_compute_kelly_tiers_anchored_to_34_2_pct():
+    tiers = compute_kelly_tiers(account_equity=50000.0, risk_per_contract_usd=314.0, atr_pct=3.81)
+    by_k = {t["key"]: t for t in tiers}
+    assert by_k["conservative"]["f_pct"] == pytest.approx(2.14, abs=0.02)
+    assert by_k["conservative"]["contracts"] == 3
+    assert by_k["recommended"]["f_pct"] == pytest.approx(4.28, abs=0.02)
+    assert by_k["recommended"]["contracts"] == 6
+    assert by_k["aggressive"]["f_pct"] == pytest.approx(8.55, abs=0.02)
+    assert by_k["aggressive"]["contracts"] == 13
+    assert by_k["full_kelly"]["f_pct"] == pytest.approx(34.2, abs=0.05)
+    assert by_k["full_kelly"]["actionable"] is False
 
 
 @pytest.mark.asyncio
