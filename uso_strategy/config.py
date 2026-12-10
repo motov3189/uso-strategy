@@ -132,7 +132,7 @@ class Settings:
     max_spread_width_usd: float = 10.0
 
     # 流动性与质量过滤
-    max_bid_ask_pct: float = 20.0
+    max_bid_ask_pct: float = 35.0
     min_open_interest: int = 100
     min_credit_usd: float = 0.30
     min_return_on_risk_pct: float = 20.0
