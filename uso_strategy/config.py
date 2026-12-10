@@ -14,7 +14,7 @@ EXPIRY_CHOICES = ("this_friday", "next_friday")
 STRIKE_MODES = ("pct_offset", "delta")
 RISK_MODES = ("fixed_usd", "pct_equity")
 FUTURES_SYMBOLS = ("/MCL", "/CL")
-FUTURES_ENTRY_TIMINGS = ("wed_close", "thu_open")
+FUTURES_ENTRY_TIMINGS = ("wed_globex", "thu_open", "wed_close")
 FUTURES_EXIT_TIMINGS = ("thu_close", "fri_close")
 FUTURES_STOP_MODES = ("atr", "pct", "none")
 FUTURES_ORDER_TYPES = ("Limit", "Market")
@@ -160,7 +160,7 @@ class Settings:
     s2_enabled: bool = False
     s2_symbol: str = "/MCL"
     s2_require_wed_below_prev_fri: bool = True
-    s2_entry_timing: str = "wed_close"         # wed_close (16:00 ET) | thu_open (09:30 ET)
+    s2_entry_timing: str = "wed_globex"        # wed_globex (18:05 ET, 日内保证金) | thu_open (09:30 ET) | wed_close (15:55 ET, 需隔夜保证金)
     s2_exit_timing: str = "thu_close"          # thu_close (16:40 ET) | fri_close (16:40 ET)
     s2_exit_minutes_before_1700: int = 20      # 默认 16:40 ET 收盘前平仓
     s2_stop_mode: str = "atr"                  # atr | pct | none
@@ -228,7 +228,7 @@ class Settings:
         if not self.s2_symbol.startswith("/"):
             self.s2_symbol = "/" + self.s2_symbol
         self.s2_require_wed_below_prev_fri = bool(self.s2_require_wed_below_prev_fri)
-        self.s2_entry_timing = str(self.s2_entry_timing or "wed_close").strip().lower()
+        self.s2_entry_timing = str(self.s2_entry_timing or "wed_globex").strip().lower()
         self.s2_exit_timing = str(self.s2_exit_timing or "thu_close").strip().lower()
         self.s2_exit_minutes_before_1700 = int(self.s2_exit_minutes_before_1700)
         self.s2_stop_mode = str(self.s2_stop_mode or "atr").strip().lower()

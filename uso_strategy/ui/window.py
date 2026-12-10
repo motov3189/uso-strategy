@@ -589,7 +589,7 @@ class MainWindow(Gtk.ApplicationWindow):
             )
         else:
             self._s2_signal_line.set_text(
-                f"入场: {s2_eval_t} ET ({settings.get('s2_entry_timing','wed_close')}) | "
+                f"入场: {s2_eval_t} ET ({settings.get('s2_entry_timing','wed_globex')}) | "
                 f"平仓: {s2_exit_t} ET ({settings.get('s2_exit_timing','thu_close')})"
             )
         s2_st_name = s2_cur["state"] if s2_cur else "IDLE"

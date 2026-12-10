@@ -143,15 +143,16 @@ class SettingsPanel(Gtk.ScrolledWindow):
             ("/CL", "/CL 标准原油（1000桶 · $1000/点）"),
         ])
         self._add_switch(g6, 2, "s2_require_wed_below_prev_fri", "启用前置过滤（期货周三价 < 上周五收盘）")
-        self._add_dropdown(g6, 3, "s2_entry_timing", "入场时间窗口", [
-            ("wed_close", "周三美东 15:55~16:00（推荐 · 吃满隔夜+周四）"),
-            ("thu_open", "周四美东 09:30（只做美股日盘）"),
+        self._add_dropdown(g6, 3, "s2_entry_timing", "入场时间窗口（匹配 Tradovate 保证金时段）", [
+            ("wed_globex", "周三美东 18:05（推荐 · 免隔夜保证金 · 仅$100/手日内）"),
+            ("thu_open", "周四美东 09:30（仅美股日盘 · 免隔夜保证金）"),
+            ("wed_close", "周三美东 15:55（跨 16:45 结算窗 · 需 ~$873/手 隔夜保证金）"),
         ])
-        self._add_dropdown(g6, 4, "s2_exit_timing", "时间离场窗口", [
-            ("thu_close", "周四收盘前平仓（推荐 · 16:40 ET）"),
-            ("fri_close", "周五收盘前平仓（16:40 ET）"),
+        self._add_dropdown(g6, 4, "s2_exit_timing", "时间离场窗口（Tradovate 16:45 ET 切隔夜保证金）", [
+            ("thu_close", "周四收盘前平仓（推荐 · 16:40 ET 避开 16:45 红线）"),
+            ("fri_close", "周五收盘前平仓（跨周四 16:45 · 需隔夜保证金）"),
         ])
-        self._add_spin(g6, 5, "s2_exit_minutes_before_1700", "收盘前提前平仓分钟数（17:00 ET 前）", 5, 180, 1, 0)
+        self._add_spin(g6, 5, "s2_exit_minutes_before_1700", "17:00 ET 前提前平仓分钟数（须 ≥16 避开 16:45 红线，推荐 20）", 5, 180, 1, 0)
         self._add_dropdown(g6, 6, "s2_stop_mode", "保护止损模式", [
             ("atr", "宽灾难止损 -k × ATR(14)（推荐 · 防洗盘）"),
             ("pct", "固定百分比止损 (%)"),
@@ -159,7 +160,7 @@ class SettingsPanel(Gtk.ScrolledWindow):
         ])
         self._add_spin(g6, 7, "s2_stop_atr_mult", "ATR(14) 止损倍数（推荐 1.0）", 0.25, 3.0, 0.05, 2)
         self._add_spin(g6, 8, "s2_stop_pct", "固定百分比止损 (%)", 0.5, 15.0, 0.25, 2)
-        self._add_spin(g6, 9, "s2_take_profit_r", "可选止盈目标 R（0 = 关闭，拿到收盘）", 0.0, 10.0, 0.25, 2)
+        self._add_spin(g6, 9, "s2_take_profit_r", "止盈目标 R（OCO 自动挂单 · 推荐 0.50 · 0=关闭）", 0.0, 10.0, 0.10, 2)
         self._add_dropdown(g6, 10, "s2_order_type", "开仓委托类型", [
             ("Limit", "Limit 限价单"),
             ("Market", "Market 市价单"),

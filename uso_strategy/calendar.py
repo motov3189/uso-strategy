@@ -263,8 +263,14 @@ def futures_week_schedule(ref_date: date, settings: Settings) -> WeekSchedule:
     elif thu_close is None:
         skip_reason = "SKIPPED_HOLIDAY_THU"
 
-    # Entry window: wed_close (Wed 15:55-16:00 ET, half-day 12:55 ET) or thu_open (Thu 09:30 ET)
-    if settings.s2_entry_timing == "thu_open":
+    # Entry window aligned with Tradovate margin schedule (Intraday: 18:00 ET -> 16:45 ET next day):
+    # - wed_globex: Wed 18:05~18:20 ET (new Thu CME session; avoids 16:45~18:00 ET overnight margin!)
+    # - thu_open:   Thu 09:30~10:00 ET (intraday margin only; US cash session)
+    # - wed_close:  Wed 15:55~16:10 ET (crosses 16:45~18:00 ET -> requires full overnight margin!)
+    if settings.s2_entry_timing == "wed_globex":
+        eval_dt = datetime.combine(wed, time(18, 5), tzinfo=ET) if wed_close is not None else None
+        entry_end = datetime.combine(wed, time(18, 20), tzinfo=ET) if wed_close is not None else None
+    elif settings.s2_entry_timing == "thu_open":
         eval_dt = datetime.combine(thu, time(9, 30), tzinfo=ET) if thu_close is not None else None
         entry_end = datetime.combine(thu, time(10, 0), tzinfo=ET) if thu_close is not None else None
     else:

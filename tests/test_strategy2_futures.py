@@ -38,6 +38,14 @@ def _cl_bars():
 
 
 def test_futures_schedule_wed_close_vs_thu_open():
+    # Default: wed_globex (Wed 18:05 ET) -> thu_close (Thu 16:40 ET), fully inside one Tradovate intraday margin window
+    s0 = Settings()
+    sch0 = futures_week_schedule(date(2026, 12, 9), s0)
+    assert sch0.eval_dt_et.date() == date(2026, 12, 9)
+    assert sch0.eval_dt_et.hour == 18 and sch0.eval_dt_et.minute == 5
+    assert sch0.exit_dt_et.date() == date(2026, 12, 10)
+    assert sch0.exit_dt_et.hour == 16 and sch0.exit_dt_et.minute == 40
+
     s1 = Settings(s2_entry_timing="wed_close", s2_exit_timing="thu_close")
     sch1 = futures_week_schedule(date(2026, 12, 9), s1)
     assert sch1.eval_dt_et.date() == date(2026, 12, 9)
