@@ -64,16 +64,18 @@ class GatewayBridge:
         self.trading = GatewayTradingClient(self.options)
         self._http = httpx.Client(timeout=20, trust_env=False)
         self._pace_lock = threading.Lock()
-        self._last_gw_ts = 0.0
+        self._last_gw_end_ts = 0.0
 
-    def _pace(self, min_interval: float = 0.56) -> None:
-        """Enforce >=560ms spacing between all schwab-gateway calls (avoids global 500ms 429)."""
+    def _call_gw(self, fn: Callable[[], Any], *, min_interval: float = 0.56) -> Any:
+        """Serialize schwab-gateway calls with >=560ms gap AFTER each response completes."""
         with self._pace_lock:
-            now = time.monotonic()
-            wait = min_interval - (now - self._last_gw_ts)
+            wait = min_interval - (time.monotonic() - self._last_gw_end_ts)
             if wait > 0:
                 time.sleep(wait)
-            self._last_gw_ts = time.monotonic()
+            try:
+                return fn()
+            finally:
+                self._last_gw_end_ts = time.monotonic()
 
     def close(self) -> None:
         self.market.close()
@@ -102,16 +104,14 @@ class GatewayBridge:
             "error": None,
         }
         try:
-            self._pace()
-            r_st = self._http.get(self.options.url + "/status", headers=self._headers())
+            r_st = self._call_gw(lambda: self._http.get(self.options.url + "/status", headers=self._headers()))
             if r_st.status_code != 200:
                 info["error"] = f"网关 /status HTTP {r_st.status_code}"
                 return info
             st = r_st.json()
             info["connected"] = True
             info["authorized"] = bool(st.get("authorized"))
-            self._pace()
-            r_set = self._http.get(self.options.url + "/settings", headers=self._headers())
+            r_set = self._call_gw(lambda: self._http.get(self.options.url + "/settings", headers=self._headers()))
             if r_set.status_code == 200:
                 sdata = r_set.json().get("settings") or r_set.json().get("data") or r_set.json()
                 info["trading_enabled"] = bool(sdata.get("trading_enabled"))
@@ -121,15 +121,13 @@ class GatewayBridge:
                 s2_u = s2_symbol.upper()
                 info["s2_whitelisted"] = (s2_u in wl) or (s2_u.lstrip("/") in wl)
             try:
-                self._pace()
-                tv_st = self.trading.tradovate_status()
+                tv_st = self._call_gw(self.trading.tradovate_status)
                 info["tradovate_authorized"] = bool(tv_st.get("authorized"))
                 info["tradovate_env"] = str(tv_st.get("env") or "")
                 if not info["tradovate_account"] and tv_st.get("account_name"):
                     info["tradovate_account"] = str(tv_st["account_name"])
                 if info["tradovate_authorized"]:
-                    self._pace()
-                    tv_accts = self.trading.tradovate_accounts(cash_balance=True)
+                    tv_accts = self._call_gw(lambda: self.trading.tradovate_accounts(cash_balance=True))
                     target_tv = info["tradovate_account"]
                     chosen = None
                     for a in tv_accts or []:
@@ -147,8 +145,7 @@ class GatewayBridge:
                 pass
             if info["authorized"]:
                 try:
-                    self._pace()
-                    accts = self.trading.get("/accounts")
+                    accts = self._call_gw(lambda: self.trading.get("/accounts"))
                     parsed_accts = []
                     for a in accts or []:
                         sec = a.get("securitiesAccount") if isinstance(a, dict) else None
@@ -184,15 +181,14 @@ class GatewayBridge:
     def fetch_daily_bars(self, symbol: str = SYMBOL) -> list[DailyBar]:
         now_ms = int(time.time() * 1000)
         start_ms = now_ms - 60 * 86400 * 1000
-        self._pace()
-        payload = self.market.get("/pricehistory", {
+        payload = self._call_gw(lambda: self.market.get("/pricehistory", {
             "symbol": symbol,
             "periodType": "year",
             "frequencyType": "daily",
             "frequency": "1",
             "startDate": str(start_ms),
             "endDate": str(now_ms),
-        })
+        }))
         candles = payload.get("candles") or []
         by_date: dict[str, tuple[int, DailyBar]] = {}
         for c in candles:
@@ -215,8 +211,7 @@ class GatewayBridge:
 
     def fetch_futures_quote(self, symbol: str) -> tuple[str, float, float, float]:
         """Return (resolved_symbol, mid_or_last, bid, ask) for /MCL or /CL via schwab-gateway."""
-        self._pace()
-        payload = self.market.get("/quotes", {"symbols": symbol, "fields": "quote,reference"})
+        payload = self._call_gw(lambda: self.market.get("/quotes", {"symbols": symbol, "fields": "quote,reference"}))
         resolved_sym = symbol
         entry = payload.get(symbol)
         if not isinstance(entry, dict) and payload:
@@ -233,24 +228,19 @@ class GatewayBridge:
         return resolved_sym, px, bid, ask
 
     def tradovate_place_order(self, order: dict, *, account: str | None = None) -> dict:
-        self._pace()
-        return self.trading.tradovate_place_order(order, account=account or None)
+        return self._call_gw(lambda: self.trading.tradovate_place_order(order, account=account or None))
 
     def tradovate_get_order(self, order_id: str | int) -> dict:
-        self._pace()
-        return self.trading.tradovate_get_order(order_id)
+        return self._call_gw(lambda: self.trading.tradovate_get_order(order_id))
 
     def tradovate_cancel_order(self, order_id: str | int) -> dict:
-        self._pace()
-        return self.trading.tradovate_cancel_order(order_id)
+        return self._call_gw(lambda: self.trading.tradovate_cancel_order(order_id))
 
     def tradovate_positions(self, *, account: str | None = None) -> list[dict]:
-        self._pace()
-        return self.trading.tradovate_positions(account=account or None)
+        return self._call_gw(lambda: self.trading.tradovate_positions(account=account or None))
 
     def fetch_spot_price(self) -> float:
-        self._pace()
-        payload = self.market.get("/quotes", {"symbols": SYMBOL, "fields": "quote"})
+        payload = self._call_gw(lambda: self.market.get("/quotes", {"symbols": SYMBOL, "fields": "quote"}))
         entry = payload.get(SYMBOL) or {}
         q = entry.get("quote") if isinstance(entry, dict) else {}
         if not isinstance(q, dict):
@@ -271,22 +261,20 @@ class GatewayBridge:
         to_date: date,
         strike_count: int = 24,
     ) -> dict:
-        self._pace()
-        return self.market.get_option_chain(
+        return self._call_gw(lambda: self.market.get_option_chain(
             SYMBOL,
             contractType=contract_type.upper(),
             strikeCount=strike_count,
             includeUnderlyingQuote="true",
             fromDate=from_date.isoformat(),
             toDate=to_date.isoformat(),
-        )
+        ))
 
     def fetch_option_quotes(self, symbols: list[str]) -> dict[str, dict[str, float]]:
         clean = [s for s in symbols if s]
         if not clean:
             return {}
-        self._pace()
-        payload = self.market.get("/quotes", {"symbols": ",".join(clean), "fields": "quote"})
+        payload = self._call_gw(lambda: self.market.get("/quotes", {"symbols": ",".join(clean), "fields": "quote"}))
         result: dict[str, dict[str, float]] = {}
         for sym in clean:
             entry = payload.get(sym) or {}
@@ -300,31 +288,25 @@ class GatewayBridge:
         return result
 
     def preview_order(self, account_hash: str, order_spec: dict) -> dict:
-        self._pace()
-        return self.trading.preview_order(account_hash, order_spec)
+        return self._call_gw(lambda: self.trading.preview_order(account_hash, order_spec))
 
     def place_order(self, account_hash: str, order_spec: dict) -> dict:
-        self._pace()
-        return self.trading.place_order(account_hash, order_spec)
+        return self._call_gw(lambda: self.trading.place_order(account_hash, order_spec))
 
     def get_order(self, account_hash: str, order_id: str) -> dict:
-        self._pace()
-        return self.trading.get_order(account_hash, order_id)
+        return self._call_gw(lambda: self.trading.get_order(account_hash, order_id))
 
     def cancel_order(self, account_hash: str, order_id: str) -> dict:
-        self._pace()
-        return self.trading.cancel_order(account_hash, order_id)
+        return self._call_gw(lambda: self.trading.cancel_order(account_hash, order_id))
 
     def positions(self, account_hash: str) -> list[dict]:
-        self._pace()
-        data = self.trading.get("/positions", {"account": account_hash})
+        data = self._call_gw(lambda: self.trading.get("/positions", {"account": account_hash}))
         if isinstance(data, dict):
             return list(data.get("positions") or [])
         return list(data or [])
 
     def orders(self, account_hash: str) -> list[dict]:
-        self._pace()
-        data = self.trading.get("/orders", {"account": account_hash})
+        data = self._call_gw(lambda: self.trading.get("/orders", {"account": account_hash}))
         if isinstance(data, dict):
             return list(data.get("orders") or [])
         return list(data or [])
