@@ -153,7 +153,10 @@ def test_live_futures_open_uses_atomic_oso_stop(tmp_path):
     store = StateStore(tmp_path / "db.sqlite3")
     bridge = FakeDualBridge()
     ex = OrderExecutor(bridge, store, now_fn=lambda: datetime(2026, 12, 9, 20, 0, tzinfo=ET), sleep_fn=lambda _: None)
-    s = Settings(mode="LIVE", s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0, s2_risk_fixed_usd=500.0)
+    s = Settings(
+        mode="LIVE", s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0,
+        s2_take_profit_r=0.0, s2_risk_fixed_usd=500.0,
+    )
     _, plan, sizing = build_futures_plan(
         bars=_cl_bars(), live_price=82.50, contract_symbol="/MCLF27",
         prev_fri_date=date(2026, 12, 4), settings=s,
@@ -176,6 +179,54 @@ def test_live_futures_open_uses_atomic_oso_stop(tmp_path):
     assert oso["bracket1"]["stopPrice"] == pytest.approx(plan.stop_price, abs=0.01)
     updated = store.get_cycle(2026, 50, "LIVE", symbol="/MCL")
     assert updated["stop_order_id"] == "9002"
+    assert updated["tp_order_id"] is None
+
+
+def test_live_futures_three_leg_oso_oco_and_reconcile(tmp_path):
+    store = StateStore(tmp_path / "db.sqlite3")
+    bridge = FakeDualBridge()
+    ex = OrderExecutor(bridge, store, now_fn=lambda: datetime(2026, 12, 9, 20, 0, tzinfo=ET), sleep_fn=lambda _: None)
+    s = Settings(
+        mode="LIVE", s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0,
+        s2_take_profit_r=0.5, s2_risk_fixed_usd=500.0,
+    )
+    _, plan, sizing = build_futures_plan(
+        bars=_cl_bars(), live_price=82.50, contract_symbol="/MCLF27",
+        prev_fri_date=date(2026, 12, 4), settings=s,
+    )
+    assert plan.take_profit_price == pytest.approx(82.50 + 0.5 * plan.stop_distance_usd, abs=0.02)
+    cycle = store.upsert_cycle(
+        iso_year=2026, iso_week=50, mode="LIVE", state="EVALUATING",
+        strategy_type="futures_long", symbol="/MCL", prev_fri_date="2026-12-04",
+    )
+    res = ex.execute_futures_open(cycle_id=cycle["id"], plan=plan, sizing=sizing, settings=s, tv_account="DEMO1", mode="LIVE")
+    assert res.ok is True and res.state == "OPEN"
+    assert len(bridge.placed_orders) == 1
+    oso = bridge.placed_orders[0]
+    assert oso["bracket1"]["orderType"] == "Limit"
+    assert oso["bracket1"]["price"] == pytest.approx(plan.take_profit_price, abs=0.01)
+    assert oso["bracket1"]["timeInForce"] == "GTC"
+    assert oso["bracket2"]["orderType"] == "Stop"
+    assert oso["bracket2"]["stopPrice"] == pytest.approx(plan.stop_price, abs=0.01)
+    assert oso["bracket2"]["timeInForce"] == "GTC"
+    updated = store.get_cycle(2026, 50, "LIVE", symbol="/MCL")
+    assert updated["tp_order_id"] == "9002"
+    assert updated["stop_order_id"] == "9003"
+
+    # Simulate TP OCO fill on Tradovate -> reconcile records CLOSED + PROFIT_TAKE_OCO + exact PnL
+    tp_fill = plan.take_profit_price
+    bridge.tradovate_get_order = lambda oid: (
+        {"id": int(oid), "ordStatus": "Filled", "avgFillPrice": tp_fill}
+        if str(oid) == "9002"
+        else {"id": int(oid), "ordStatus": "Canceled"}
+    )
+    notes = ex.reconcile_live_futures(tv_account="DEMO1")
+    assert any("PROFIT_TAKE_OCO" in n for n in notes)
+    closed = store.get_cycle(2026, 50, "LIVE", symbol="/MCL")
+    assert closed["state"] == "CLOSED"
+    assert closed["exit_reason"] == "PROFIT_TAKE_OCO"
+    assert closed["exit_price"] == pytest.approx(tp_fill, abs=0.01)
+    assert closed["realized_pnl_r"] == pytest.approx(0.5, abs=0.02)
 
 
 def test_run_futures_backtest_on_real_5y_mcl_csv():

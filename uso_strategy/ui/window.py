@@ -578,8 +578,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 f"ATR14=${p2['atr14_usd']:.2f} ({p2['atr14_pct']:.1f}%)"
             )
             sl_s = f"${p2['stop_price']:.2f} (-${p2['stop_distance_usd']:.2f})" if p2.get("stop_price") else "无硬止损"
+            tp_s = f" | 止盈(OCO): ${p2['take_profit_price']:.2f}" if p2.get("take_profit_price") else ""
             self._s2_plan_line.set_text(
-                f"止损({p2['stop_mode']}): {sl_s} · 单手1R=${p2['max_risk_per_contract']:.0f} · "
+                f"止损({p2['stop_mode']}): {sl_s}{tp_s} · 单手1R=${p2['max_risk_per_contract']:.0f} · "
                 f"预算${sz2.get('risk_budget_usd',0):.0f} → {sz2.get('contracts',0)}手 ({sz2.get('detail','')})"
             )
         else:

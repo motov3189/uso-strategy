@@ -166,7 +166,7 @@ class Settings:
     s2_stop_mode: str = "atr"                  # atr | pct | none
     s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 宽灾难止损
     s2_stop_pct: float = 2.5                   # 固定百分比止损
-    s2_take_profit_r: float = 0.0              # 可选止盈 R（0=关闭，吃到收盘）
+    s2_take_profit_r: float = 0.5              # 默认 0.5R 止盈（0=关闭，吃到收盘）
     s2_order_type: str = "Limit"               # Limit | Market
     s2_risk_fixed_usd: float = 500.0           # 策略 2 独立 1R 风险预算 ($)
     s2_max_contracts: int = 5                  # 策略 2 单笔手数硬上限

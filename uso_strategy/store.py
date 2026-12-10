@@ -126,6 +126,7 @@ class StateStore:
                 ("stop_price", "REAL"),
                 ("take_profit_price", "REAL"),
                 ("stop_order_id", "TEXT"),
+                ("tp_order_id", "TEXT"),
                 ("multiplier", "REAL DEFAULT 100.0"),
             ):
                 if col_name not in existing_cols:
