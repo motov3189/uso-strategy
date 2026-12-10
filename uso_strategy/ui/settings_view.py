@@ -153,20 +153,14 @@ class SettingsPanel(Gtk.ScrolledWindow):
             ("fri_close", "周五收盘前平仓（跨周四 16:45 · 需隔夜保证金）"),
         ])
         self._add_spin(g6, 5, "s2_exit_minutes_before_1700", "17:00 ET 前提前平仓分钟数（须 ≥16 避开 16:45 红线，推荐 20）", 5, 180, 1, 0)
-        self._add_dropdown(g6, 6, "s2_stop_mode", "保护止损模式", [
-            ("atr", "宽灾难止损 -k × ATR(14)（推荐 · 防洗盘）"),
-            ("pct", "固定百分比止损 (%)"),
-            ("none", "无硬止损（纯时间离场，仍按 1×ATR 算仓）"),
-        ])
-        self._add_spin(g6, 7, "s2_stop_atr_mult", "ATR(14) 止损倍数（推荐 1.0）", 0.25, 3.0, 0.05, 2)
-        self._add_spin(g6, 8, "s2_stop_pct", "固定百分比止损 (%)", 0.5, 15.0, 0.25, 2)
-        self._add_spin(g6, 9, "s2_take_profit_r", "止盈目标 R（OCO 自动挂单 · 推荐 0.50 · 0=关闭）", 0.0, 10.0, 0.10, 2)
-        self._add_dropdown(g6, 10, "s2_order_type", "开仓委托类型", [
+        self._add_spin(g6, 6, "s2_stop_atr_mult", "ATR(14) 止损倍数（固定 ATR 硬止损 · 推荐 1.00×）", 0.25, 3.0, 0.05, 2)
+        self._add_spin(g6, 7, "s2_take_profit_r", "止盈目标 R（OCO 自动挂单 · 推荐 0.50R · 0=关闭）", 0.0, 10.0, 0.10, 2)
+        self._add_dropdown(g6, 8, "s2_order_type", "开仓委托类型", [
             ("Limit", "Limit 限价单"),
             ("Market", "Market 市价单"),
         ])
-        self._add_spin(g6, 11, "s2_risk_fixed_usd", "策略 2 单笔 1R 风险预算 ($)", 100.0, 500000.0, 50.0, 0)
-        self._add_spin(g6, 12, "s2_max_contracts", "策略 2 单笔手数硬上限", 1, 50, 1, 0)
+        self._add_spin(g6, 9, "s2_risk_fixed_usd", "策略 2 单笔 1R 风险预算 ($)", 100.0, 500000.0, 50.0, 0)
+        self._add_spin(g6, 10, "s2_max_contracts", "策略 2 单笔手数硬上限", 1, 50, 1, 0)
 
     def _section(self, parent: Gtk.Box, title: str) -> Gtk.Grid:
         frame = Gtk.Frame()

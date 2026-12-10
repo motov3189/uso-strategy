@@ -952,16 +952,8 @@ def build_futures_plan(
     atr_usd, atr_pct = compute_atr14(bars)
     mult = FUTURES_MULTIPLIERS.get(settings.s2_symbol, 100.0)
 
-    if settings.s2_stop_mode == "atr":
-        stop_dist = max(0.05, round(atr_usd * settings.s2_stop_atr_mult, 2))
-        stop_px = round(live_price - stop_dist, 2)
-    elif settings.s2_stop_mode == "pct":
-        stop_dist = max(0.05, round(live_price * (settings.s2_stop_pct / 100.0), 2))
-        stop_px = round(live_price - stop_dist, 2)
-    else:
-        # "none": pure time exit; still size using 1.0*ATR14 as conservative 1R risk unit
-        stop_dist = max(0.05, round(atr_usd, 2))
-        stop_px = None
+    stop_dist = max(0.05, round(atr_usd * settings.s2_stop_atr_mult, 2))
+    stop_px = round(live_price - stop_dist, 2)
 
     tp_px = (
         round(live_price + stop_dist * settings.s2_take_profit_r, 2)
@@ -970,7 +962,7 @@ def build_futures_plan(
     risk_per_contract = round(stop_dist * mult, 2)
     h = _plan_hash({
         "t": "futures_long", "sym": settings.s2_symbol, "c": contract_symbol,
-        "px": round(live_price, 2), "sl": stop_px,
+        "px": round(live_price, 2), "sl": stop_px, "tp": tp_px,
     })
     plan = FuturesPlan(
         symbol=settings.s2_symbol,
@@ -979,7 +971,7 @@ def build_futures_plan(
         entry_price=round(live_price, 2),
         atr14_usd=round(atr_usd, 2),
         atr14_pct=round(atr_pct, 2),
-        stop_mode=settings.s2_stop_mode,
+        stop_mode="atr",
         stop_price=stop_px,
         stop_distance_usd=stop_dist,
         take_profit_price=tp_px,
@@ -1104,15 +1096,8 @@ def run_futures_backtest(
         atr_usd, _ = compute_atr14(bars[: wed_idx + 1])
         thu = bars[i]
         entry_px = thu.open
-        if settings.s2_stop_mode == "atr":
-            stop_dist = max(0.05, atr_usd * settings.s2_stop_atr_mult)
-            stop_px = entry_px - stop_dist
-        elif settings.s2_stop_mode == "pct":
-            stop_dist = max(0.05, entry_px * (settings.s2_stop_pct / 100.0))
-            stop_px = entry_px - stop_dist
-        else:
-            stop_dist = max(0.05, atr_usd)
-            stop_px = None
+        stop_dist = max(0.05, atr_usd * settings.s2_stop_atr_mult)
+        stop_px = entry_px - stop_dist
 
         tp_px = (entry_px + stop_dist * settings.s2_take_profit_r) if settings.s2_take_profit_r > 0 else None
         risk_pct = (stop_dist / entry_px) * 100.0

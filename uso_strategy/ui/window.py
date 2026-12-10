@@ -593,7 +593,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 f"平仓: {s2_exit_t} ET ({settings.get('s2_exit_timing','thu_close')})"
             )
         s2_st_name = s2_cur["state"] if s2_cur else "IDLE"
-        self._s2_state_lbl.set_text(f"本周状态：{s2_st_name} · 止损 {settings.get('s2_stop_mode')} ({settings.get('s2_stop_atr_mult')}×ATR)")
+        tp_r_cfg = float(settings.get("s2_take_profit_r", 0.5) or 0.0)
+        tp_lbl = f"+{tp_r_cfg:.2f}R" if tp_r_cfg > 0 else "收盘平"
+        self._s2_state_lbl.set_text(
+            f"本周状态：{s2_st_name} · 止损 -{float(settings.get('s2_stop_atr_mult', 1.0)):.2f}×ATR / 止盈 {tp_lbl} (OCO)"
+        )
 
         # Active positions tab
         if active:

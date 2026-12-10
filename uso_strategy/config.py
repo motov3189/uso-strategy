@@ -16,7 +16,7 @@ RISK_MODES = ("fixed_usd", "pct_equity")
 FUTURES_SYMBOLS = ("/MCL", "/CL")
 FUTURES_ENTRY_TIMINGS = ("wed_globex", "thu_open", "wed_close")
 FUTURES_EXIT_TIMINGS = ("thu_close", "fri_close")
-FUTURES_STOP_MODES = ("atr", "pct", "none")
+FUTURES_STOP_MODES = ("atr",)
 FUTURES_ORDER_TYPES = ("Limit", "Market")
 
 
@@ -163,10 +163,9 @@ class Settings:
     s2_entry_timing: str = "wed_globex"        # wed_globex (18:05 ET, 日内保证金) | thu_open (09:30 ET) | wed_close (15:55 ET, 需隔夜保证金)
     s2_exit_timing: str = "thu_close"          # thu_close (16:40 ET) | fri_close (16:40 ET)
     s2_exit_minutes_before_1700: int = 20      # 默认 16:40 ET 收盘前平仓
-    s2_stop_mode: str = "atr"                  # atr | pct | none
-    s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 宽灾难止损
-    s2_stop_pct: float = 2.5                   # 固定百分比止损
-    s2_take_profit_r: float = 0.5              # 默认 0.5R 止盈（0=关闭，吃到收盘）
+    s2_stop_mode: str = "atr"                  # 固定 ATR(14) 宽灾难止损
+    s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 止损
+    s2_take_profit_r: float = 0.5              # 默认 +0.5R 止盈（OCO 自动挂单）
     s2_order_type: str = "Limit"               # Limit | Market
     s2_risk_fixed_usd: float = 500.0           # 策略 2 独立 1R 风险预算 ($)
     s2_max_contracts: int = 5                  # 策略 2 单笔手数硬上限
@@ -231,9 +230,8 @@ class Settings:
         self.s2_entry_timing = str(self.s2_entry_timing or "wed_globex").strip().lower()
         self.s2_exit_timing = str(self.s2_exit_timing or "thu_close").strip().lower()
         self.s2_exit_minutes_before_1700 = int(self.s2_exit_minutes_before_1700)
-        self.s2_stop_mode = str(self.s2_stop_mode or "atr").strip().lower()
+        self.s2_stop_mode = "atr"
         self.s2_stop_atr_mult = float(self.s2_stop_atr_mult)
-        self.s2_stop_pct = float(self.s2_stop_pct)
         self.s2_take_profit_r = float(self.s2_take_profit_r)
         raw_ot = str(self.s2_order_type or "Limit").strip().upper()
         self.s2_order_type = "Market" if raw_ot == "MARKET" else "Limit"
@@ -319,8 +317,6 @@ class Settings:
             raise ValueError(f"策略 2 止损模式仅支持 {' / '.join(FUTURES_STOP_MODES)}")
         if not (0.25 <= self.s2_stop_atr_mult <= 3.0):
             raise ValueError("策略 2 ATR 止损倍数须在 0.25–3.0 之间。")
-        if not (0.5 <= self.s2_stop_pct <= 15.0):
-            raise ValueError("策略 2 百分比止损须在 0.5%–15% 之间。")
         if not (0.0 <= self.s2_take_profit_r <= 10.0):
             raise ValueError("策略 2 止盈目标 R 须在 0–10 之间。")
         if self.s2_order_type not in FUTURES_ORDER_TYPES:
