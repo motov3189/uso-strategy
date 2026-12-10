@@ -890,14 +890,54 @@ class OrderExecutor:
             time_in_force="Day",
             tick=0.01,
         )
+        # Attach protective Stop (and optional Limit TP) atomically via Tradovate OSO (/order/placeoso)
+        oso_stop_slot: str | None = None
+        if plan.stop_price is not None:
+            sl_leg = {
+                "action": "Sell",
+                "orderType": "Stop",
+                "stopPrice": format_futures_price(plan.stop_price, tick=0.01),
+                "timeInForce": "GTC",
+            }
+            if plan.take_profit_price is not None:
+                spec["bracket1"] = {
+                    "action": "Sell",
+                    "orderType": "Limit",
+                    "price": format_futures_price(plan.take_profit_price, tick=0.01),
+                    "timeInForce": "GTC",
+                }
+                spec["bracket2"] = sl_leg
+                oso_stop_slot = "oso2"
+            else:
+                spec["bracket1"] = sl_leg
+                oso_stop_slot = "oso1"
+
+        stop_oid = ""
         try:
             resp = self.bridge.tradovate_place_order(spec, account=tv_account or None)
             oid = _extract_order_id(resp)
+            if oso_stop_slot:
+                data_obj = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+                raw_stop = (
+                    resp.get(f"{oso_stop_slot}_id")
+                    or resp.get(f"{oso_stop_slot}Id")
+                    or data_obj.get(f"{oso_stop_slot}Id")
+                    or ""
+                )
+                stop_oid = str(raw_stop).strip()
             self.store.record_order_attempt(
                 cycle_id=cycle_id, side="OPEN", broker_order_id=oid,
-                order_type=spec["orderType"], limit_price=entry_px,
+                order_type=f"{spec['orderType']}+OSO" if oso_stop_slot else spec["orderType"],
+                limit_price=entry_px,
                 quantity=sizing.contracts, status="SUBMITTED", payload=spec,
             )
+            if plan.stop_price is not None and stop_oid:
+                self.store.record_order_attempt(
+                    cycle_id=cycle_id, side="STOP", broker_order_id=stop_oid,
+                    order_type="Stop(OSO)", limit_price=plan.stop_price,
+                    quantity=sizing.contracts, status="WORKING",
+                    detail=f"随入场单原子提交 GTC Stop @ ${plan.stop_price:.2f}",
+                )
         except Exception as exc:
             self.store.record_order_attempt(
                 cycle_id=cycle_id, side="OPEN", order_type=spec["orderType"],
@@ -934,9 +974,8 @@ class OrderExecutor:
             self.store.add_event("WARN", "s2_unfilled", f"[策略2] {plan.symbol} 开仓未成交已撤单。")
             return ExecutionResult(False, "SKIPPED_UNFILLED", detail="期货开仓未成交")
 
-        # Place protective resting GTC Stop order on Tradovate if stop_price is set
-        stop_oid = ""
-        if plan.stop_price is not None:
+        # Fallback: only if stop_price is configured and broker did not return an OSO stop order id
+        if plan.stop_price is not None and not stop_oid:
             sl_spec = {
                 "action": "Sell",
                 "symbol": plan.symbol,
@@ -959,7 +998,8 @@ class OrderExecutor:
 
         self.store.record_order_attempt(
             cycle_id=cycle_id, side="OPEN", broker_order_id=oid,
-            order_type=spec["orderType"], limit_price=entry_px,
+            order_type=f"{spec['orderType']}+OSO" if oso_stop_slot else spec["orderType"],
+            limit_price=entry_px,
             quantity=sizing.contracts, status="FILLED", fill_price=fill_px,
         )
         self.store.update_cycle(
@@ -969,7 +1009,7 @@ class OrderExecutor:
         )
         self.store.add_event(
             "INFO", "s2_live_fill",
-            f"[策略2·Tradovate] 开多成交 {plan.symbol} {sizing.contracts}手 @ ${fill_px:.2f}，止损单={stop_oid or '软件盯市'}。",
+            f"[策略2·Tradovate] 开多成交 {plan.symbol} {sizing.contracts}手 @ ${fill_px:.2f}，OSO止损单={stop_oid or '软件盯市'}。",
         )
         return ExecutionResult(True, "OPEN", fill_px, detail="LIVE_FILLED")
 

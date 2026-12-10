@@ -226,13 +226,13 @@ class MainWindow(Gtk.ApplicationWindow):
         top.append(self._s2_pill)
         box.append(top)
 
-        self._s2_signal_line = Gtk.Label(label="上周五基准(/CL)：—  |  实时价：—  |  ATR(14)：—")
+        self._s2_signal_line = Gtk.Label(label="上周五基准(/MCL)：—  |  实时价：—  |  ATR(14)：—")
         self._s2_signal_line.set_xalign(0)
         self._s2_signal_line.set_wrap(True)
         self._s2_signal_line.add_css_class("mono")
         box.append(self._s2_signal_line)
 
-        self._s2_plan_line = Gtk.Label(label="点击「期货试算」读取实时 /CL ATR14、保护止损位与 1R 手数")
+        self._s2_plan_line = Gtk.Label(label="点击「期货试算」读取实时 /MCL ATR14、保护止损位与 1R 手数")
         self._s2_plan_line.set_xalign(0)
         self._s2_plan_line.set_wrap(True)
         self._s2_plan_line.add_css_class("mono")
@@ -571,8 +571,9 @@ class MainWindow(Gtk.ApplicationWindow):
             sig2 = s2_ev["signal"]
             p2 = s2_ev["plan"]
             sz2 = s2_ev.get("sizing") or {}
+            bar_sym = s2_ev.get("symbol") or s2_sym
             self._s2_signal_line.set_text(
-                f"上周五(/CL {sig2['prev_fri_date']}): ${sig2['prev_fri_close']:.2f} | "
+                f"上周五({bar_sym} {sig2['prev_fri_date']}): ${sig2['prev_fri_close']:.2f} | "
                 f"{p2['contract_symbol']}: ${s2_ev['spot']:.2f} ({sig2['change_pct']:+.2f}%) | "
                 f"ATR14=${p2['atr14_usd']:.2f} ({p2['atr14_pct']:.1f}%)"
             )

@@ -142,7 +142,7 @@ class SettingsPanel(Gtk.ScrolledWindow):
             ("/MCL", "/MCL 微型原油（100桶 · $100/点 · 推荐）"),
             ("/CL", "/CL 标准原油（1000桶 · $1000/点）"),
         ])
-        self._add_switch(g6, 2, "s2_require_wed_below_prev_fri", "启用前置过滤（/CL 周三价 < 上周五收盘）")
+        self._add_switch(g6, 2, "s2_require_wed_below_prev_fri", "启用前置过滤（期货周三价 < 上周五收盘）")
         self._add_dropdown(g6, 3, "s2_entry_timing", "入场时间窗口", [
             ("wed_close", "周三美东 15:55~16:00（推荐 · 吃满隔夜+周四）"),
             ("thu_open", "周四美东 09:30（只做美股日盘）"),

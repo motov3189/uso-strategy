@@ -25,6 +25,7 @@ from .engine import (
     build_futures_plan,
     compute_sizing,
     discover_cl_csv,
+    discover_futures_csv,
     discover_uso_csv,
     evaluate_exit,
     evaluate_futures_exit,
@@ -179,11 +180,11 @@ class UsoStrategyDaemon:
         return eval_payload
 
     def evaluate_s2_sync(self, *, record_snapshot: bool = True) -> dict[str, Any]:
-        """Pull live /CL daily bars & live /MCL(/CL) quote and evaluate Strategy 2."""
+        """Pull live daily bars & live quote for configured s2_symbol (/MCL or /CL) and evaluate Strategy 2."""
         now_et = self._now().astimezone(ET)
         sched = futures_week_schedule(now_et.date(), self.settings)
         self._get_health(force=False)
-        bars = self.bridge.fetch_daily_bars("/CL")
+        bars = self.bridge.fetch_daily_bars(self.settings.s2_symbol)
         resolved_sym, spot, bid, ask = self.bridge.fetch_futures_quote(self.settings.s2_symbol)
         sig, plan, sizing = build_futures_plan(
             bars=bars, live_price=spot, contract_symbol=resolved_sym,
@@ -998,9 +999,10 @@ class UsoStrategyDaemon:
                     s_dict.update(body["settings"])
                 bt_settings = Settings.from_dict(s_dict)
                 if strat == "s2":
-                    csv_file = discover_cl_csv()
+                    csv_file = discover_futures_csv(bt_settings.s2_symbol)
                     if csv_file is None:
-                        return fail(404, "未在 ~/market-data/bars/ 找到 CL_daily1_*.csv 历史数据文件。")
+                        root = bt_settings.s2_symbol.lstrip("/")
+                        return fail(404, f"未在 ~/market-data/bars/ 找到 {root}_daily1_*.csv 历史数据文件。")
                     bars = await asyncio.to_thread(load_daily_bars_csv, csv_file)
                     rep = await asyncio.to_thread(run_futures_backtest, bars, bt_settings, csv_path=str(csv_file))
                 else:

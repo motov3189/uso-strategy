@@ -941,13 +941,25 @@ def evaluate_futures_exit(
     )
 
 
-def discover_cl_csv(market_data_dir: Path | None = None) -> Path | None:
-    """Find the longest CL daily CSV archive in ``~/market-data/bars/``."""
+def discover_futures_csv(symbol: str = "/MCL", market_data_dir: Path | None = None) -> Path | None:
+    """Find the longest daily CSV archive for ``/MCL`` or ``/CL`` in ``~/market-data/bars/``."""
     base = (market_data_dir or (Path.home() / "market-data")) / "bars"
     if not base.exists():
         return None
-    candidates = sorted(base.glob("CL_daily1_*.csv"), key=lambda p: p.stat().st_size, reverse=True)
-    return candidates[0] if candidates else None
+    root = str(symbol or "/MCL").strip().upper().lstrip("/")
+    patterns = [f"{root}_daily1_*.csv"]
+    if root != "CL":
+        patterns.append("CL_daily1_*.csv")
+    for pat in patterns:
+        candidates = sorted(base.glob(pat), key=lambda p: p.stat().st_size, reverse=True)
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def discover_cl_csv(market_data_dir: Path | None = None) -> Path | None:
+    """Find the longest CL daily CSV archive in ``~/market-data/bars/``."""
+    return discover_futures_csv("/CL", market_data_dir=market_data_dir)
 
 
 def run_futures_backtest(

@@ -8,9 +8,10 @@ from uso_strategy.calendar import ET, futures_week_schedule
 from uso_strategy.config import DaemonConfig, Settings
 from uso_strategy.daemon import UsoStrategyDaemon
 from uso_strategy.engine import (
-    DailyBar, build_futures_plan, compute_atr14, evaluate_futures_exit,
-    load_daily_bars_csv, run_futures_backtest,
+    DailyBar, build_futures_plan, compute_atr14, discover_futures_csv,
+    evaluate_futures_exit, load_daily_bars_csv, run_futures_backtest,
 )
+from uso_strategy.executor import OrderExecutor
 from uso_strategy.store import StateStore
 
 
@@ -107,6 +108,10 @@ def test_run_futures_backtest_on_real_5y_cl_csv():
 
 
 class FakeDualBridge:
+    def __init__(self):
+        self.bar_symbols: list[str] = []
+        self.placed_orders: list[dict] = []
+
     def health(self, account_hash="", *, s2_symbol="/MCL", tv_account=""):
         return {
             "gateway_url": "http://127.0.0.1:8791", "connected": True, "authorized": True,
@@ -117,10 +122,72 @@ class FakeDualBridge:
         }
 
     def fetch_daily_bars(self, symbol="USO"):
+        self.bar_symbols.append(symbol)
         return _cl_bars()
 
     def fetch_futures_quote(self, symbol):
         return "/MCLF27", 82.50, 82.49, 82.51
+
+    def tradovate_place_order(self, order, *, account=None):
+        self.placed_orders.append(order)
+        resp = {"ok": True, "order_id": "9001", "data": {"orderId": 9001}}
+        if "bracket1" in order:
+            resp["oso1_id"] = "9002"
+            resp["data"]["oso1Id"] = 9002
+        if "bracket2" in order:
+            resp["oso2_id"] = "9003"
+            resp["data"]["oso2Id"] = 9003
+        return resp
+
+    def tradovate_get_order(self, order_id):
+        return {"id": int(order_id), "ordStatus": "Filled", "avgFillPrice": 82.50}
+
+    def tradovate_cancel_order(self, order_id):
+        return {"ok": True}
+
+    def tradovate_positions(self, *, account=None):
+        return []
+
+
+def test_live_futures_open_uses_atomic_oso_stop(tmp_path):
+    store = StateStore(tmp_path / "db.sqlite3")
+    bridge = FakeDualBridge()
+    ex = OrderExecutor(bridge, store, now_fn=lambda: datetime(2026, 12, 9, 20, 0, tzinfo=ET), sleep_fn=lambda _: None)
+    s = Settings(mode="LIVE", s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0, s2_risk_fixed_usd=500.0)
+    _, plan, sizing = build_futures_plan(
+        bars=_cl_bars(), live_price=82.50, contract_symbol="/MCLF27",
+        prev_fri_date=date(2026, 12, 4), settings=s,
+    )
+    cycle = store.upsert_cycle(
+        iso_year=2026, iso_week=50, mode="LIVE", state="EVALUATING",
+        strategy_type="futures_long", symbol="/MCL", prev_fri_date="2026-12-04",
+    )
+    res = ex.execute_futures_open(cycle_id=cycle["id"], plan=plan, sizing=sizing, settings=s, tv_account="DEMO1", mode="LIVE")
+    assert res.ok is True
+    assert res.state == "OPEN"
+    # Exactly ONE atomic OSO order placed (not 2 separate orders!)
+    assert len(bridge.placed_orders) == 1
+    oso = bridge.placed_orders[0]
+    assert oso["action"] == "Buy"
+    assert oso["symbol"] == "/MCL"
+    assert oso["bracket1"]["action"] == "Sell"
+    assert oso["bracket1"]["orderType"] == "Stop"
+    assert oso["bracket1"]["timeInForce"] == "GTC"
+    assert oso["bracket1"]["stopPrice"] == pytest.approx(plan.stop_price, abs=0.01)
+    updated = store.get_cycle(2026, 50, "LIVE", symbol="/MCL")
+    assert updated["stop_order_id"] == "9002"
+
+
+def test_run_futures_backtest_on_real_5y_mcl_csv():
+    csv_file = discover_futures_csv("/MCL")
+    if csv_file is None or not csv_file.name.startswith("MCL_"):
+        pytest.skip("5Y MCL CSV not present")
+    bars = load_daily_bars_csv(csv_file)
+    rep = run_futures_backtest(bars, Settings(s2_symbol="/MCL", s2_stop_mode="atr", s2_stop_atr_mult=1.0))
+    full = rep.windows[0]
+    assert full.trades >= 110
+    assert full.total_r > 10.0
+    assert full.win_rate_pct > 60.0
 
 
 @pytest.mark.asyncio
@@ -131,16 +198,18 @@ async def test_daemon_s2_paper_evaluate_enter_close(tmp_path, monkeypatch):
     dcfg = DaemonConfig(host="127.0.0.1", port=8795, token="s2tok")
     s = Settings(mode="PAPER", s2_enabled=True, s2_symbol="/MCL", s2_risk_fixed_usd=500.0, desktop_notifications=False)
     s.save()
+    bridge = FakeDualBridge()
     daemon = UsoStrategyDaemon(
         settings=s, daemon_cfg=dcfg,
         store=StateStore(tmp_path / "db.sqlite3"),
-        bridge=FakeDualBridge(), now_fn=lambda: now, sleep_fn=lambda _: None,
+        bridge=bridge, now_fn=lambda: now, sleep_fn=lambda _: None,
     )
     app = daemon.make_app()
     headers = {"Authorization": "Bearer s2tok"}
     async with TestClient(TestServer(app)) as client:
         r_ev = await client.post("/actions/evaluate-now", headers=headers, json={"strategy": "s2"})
         assert r_ev.status == 200
+        assert bridge.bar_symbols == ["/MCL"]
         ev = (await r_ev.json())["data"]
         assert ev["signal"]["triggered"] is True
         assert ev["sizing"]["contracts"] == 1
