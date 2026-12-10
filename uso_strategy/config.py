@@ -133,8 +133,8 @@ class Settings:
     # 流动性与质量过滤
     max_bid_ask_pct: float = 20.0
     min_open_interest: int = 100
-    min_credit_usd: float = 0.20
-    min_return_on_risk_pct: float = 10.0
+    min_credit_usd: float = 0.30
+    min_return_on_risk_pct: float = 20.0
 
     # 仓位（1R 体系）
     risk_mode: str = "fixed_usd"

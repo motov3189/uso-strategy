@@ -154,6 +154,6 @@ def test_run_backtest_on_real_5y_csv():
     bars = load_daily_bars_csv(csv_file)
     report = run_backtest(bars, Settings(), iv_hv_multiplier=1.10, hold_spread_to_expiry=True)
     full = report.windows[0]
-    assert full.trades >= 100
+    assert full.trades >= 80
     assert full.total_r > 10.0
     assert full.win_rate_pct > 75.0

@@ -51,6 +51,8 @@ window { background-color: #f6f7f9; color: #161b22; }
 .step-done { background-color: #dafbe1; color: #116329; border-radius: 6px; padding: 3px 8px; font-weight: 600; font-size: 11px; }
 .step-idle { background-color: #eef1f5; color: #656d76; border-radius: 6px; padding: 3px 8px; font-size: 11px; }
 .banner-warn { background-color: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px; padding: 8px 12px; }
+.info-card { background-color: #f0f6fc; border: 1px solid #b6d4fe; border-radius: 10px; }
+.info-card-amber { background-color: #fffbeb; border: 1px solid #fcd34d; border-radius: 10px; }
 """
 
 MODE_CHOICES = ["DRY_RUN", "PAPER", "LIVE"]
@@ -60,7 +62,7 @@ MODE_LABELS = ["观察模式 (DRY_RUN)", "模拟成交 (PAPER)", "实盘自动 (
 class MainWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, client: DaemonClient | None = None):
         super().__init__(application=app, title="USO Strategy · 双策略自动交易系统（期权 + 原油期货）")
-        self.set_default_size(1160, 820)
+        self.set_default_size(1280, 840)
         self.client = client or DaemonClient()
         self._state: dict[str, Any] | None = None
         self._suppress_mode_signal = False
@@ -169,6 +171,14 @@ class MainWindow(Gtk.ApplicationWindow):
         top.append(self._trigger_pill)
         box.append(top)
 
+        s1_desc = Gtk.Label(
+            label="规则速记：周三15:45 USO < 上周五收盘 → Schwab 卖当周周五 Bull Put Spread (Delta 0.35/0.15，RoR≥20% & 权利金≥$0.30)，85%止盈或周五15:35强平。"
+        )
+        s1_desc.set_xalign(0)
+        s1_desc.set_wrap(True)
+        s1_desc.add_css_class("muted")
+        box.append(s1_desc)
+
         self._signal_line = Gtk.Label(label="基准（上周五收盘）：—   |   USO 实时价：—   |   下次评估：—")
         self._signal_line.set_xalign(0)
         self._signal_line.add_css_class("mono")
@@ -228,6 +238,14 @@ class MainWindow(Gtk.ApplicationWindow):
         top.append(self._s2_title)
         top.append(self._s2_pill)
         box.append(top)
+
+        s2_desc = Gtk.Label(
+            label="规则速记：/MCL 周三价 < 上周五收盘 → 周三18:05 ET Tradovate 做多(日内保证金$100/手)，原子挂 OCO 止盈+0.50R / 止损-1.0×ATR，周四16:40 ET 撤单平仓。"
+        )
+        s2_desc.set_xalign(0)
+        s2_desc.set_wrap(True)
+        s2_desc.add_css_class("muted")
+        box.append(s2_desc)
 
         self._s2_signal_line = Gtk.Label(label="上周五基准(/MCL)：—  |  实时价：—  |  ATR(14)：—")
         self._s2_signal_line.set_xalign(0)
