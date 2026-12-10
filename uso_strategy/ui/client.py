@@ -24,14 +24,27 @@ class DaemonClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.cfg.token}"}
 
-    def _request(self, method: str, path: str, *, params: dict | None = None, json_body: dict | None = None) -> Any:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json_body: dict | None = None,
+        timeout: float | None = None,
+    ) -> Any:
         try:
+            kwargs: dict[str, Any] = {
+                "params": params,
+                "json": json_body,
+                "headers": self._headers(),
+            }
+            if timeout is not None:
+                kwargs["timeout"] = timeout
             r = self._http.request(
                 method,
                 self.cfg.base_url + path,
-                params=params,
-                json=json_body,
-                headers=self._headers(),
+                **kwargs,
             )
         except httpx.HTTPError as exc:
             raise DaemonClientError(f"无法连接后台服务（{self.cfg.base_url}）：{exc}") from None
@@ -71,7 +84,7 @@ class DaemonClient:
         body: dict[str, Any] = {"strategy": strategy}
         if plan_hash:
             body["plan_hash"] = plan_hash
-        return self._request("POST", "/actions/enter-now", json_body=body)
+        return self._request("POST", "/actions/enter-now", json_body=body, timeout=240.0)
 
     def close_now(self, cycle_id: int | None = None, *, strategy: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {}
@@ -79,7 +92,7 @@ class DaemonClient:
             body["cycle_id"] = cycle_id
         if strategy:
             body["strategy"] = strategy
-        return self._request("POST", "/actions/close-now", json_body=body)
+        return self._request("POST", "/actions/close-now", json_body=body, timeout=240.0)
 
     def pause(self) -> dict[str, Any]:
         return self._request("POST", "/actions/pause")

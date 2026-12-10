@@ -184,3 +184,26 @@ def test_reconcile_ignores_unrelated_uso_options_and_detects_external_close(tmp_
     ex2.reconcile_live_cycles("ACC")
     assert store.get_cycle_by_id(c2["id"])["state"] == "ERROR_PAUSED"
     store.close()
+
+
+def test_gateway_bridge_positions_unwraps_securities_account_envelope():
+    from uso_strategy.executor import GatewayBridge
+    bridge = object.__new__(GatewayBridge)
+    bridge._call_gw = lambda fn, **_: fn()
+
+    class _FakeTrading:
+        def get(self, path, params=None):
+            return {
+                "securitiesAccount": {
+                    "accountNumber": "70885670",
+                    "positions": [
+                        {"instrument": {"symbol": "USO   261211P00136000"}, "shortQuantity": 1.0, "longQuantity": 0.0},
+                        {"instrument": {"symbol": "USO   261211P00134000"}, "shortQuantity": 0.0, "longQuantity": 1.0},
+                    ],
+                }
+            }
+
+    bridge.trading = _FakeTrading()
+    pos = bridge.positions("70885670")
+    assert len(pos) == 2
+    assert pos[0]["instrument"]["symbol"] == "USO   261211P00136000"

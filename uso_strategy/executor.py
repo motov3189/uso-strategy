@@ -302,6 +302,9 @@ class GatewayBridge:
     def positions(self, account_hash: str) -> list[dict]:
         data = self._call_gw(lambda: self.trading.get("/positions", {"account": account_hash}))
         if isinstance(data, dict):
+            sec = data.get("securitiesAccount")
+            if isinstance(sec, dict) and isinstance(sec.get("positions"), list):
+                return list(sec["positions"])
             return list(data.get("positions") or [])
         return list(data or [])
 
