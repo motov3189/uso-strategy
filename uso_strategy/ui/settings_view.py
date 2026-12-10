@@ -12,10 +12,10 @@ from ..config import Settings
 
 
 S1_SUMMARY_TEXT = (
-    "• 信号：每周三美东 15:45 检查 USO 现价 < 上周五收盘（周初偏弱后的周四周五均值回归）。\n"
+    "• 信号：每周三美东 15:45 检查 USO 现价 < 上周五收盘；若周三因任何原因未成交/漏单，周四美东 09:40~10:00 自动复核补单（严格要求周三收盘与周四实时价均 < 上周五收盘）。\n"
     "• 交易：经 Schwab 卖出当周周五到期的 Bull Put Spread（默认 Delta 0.35 / 0.15，买腿硬封顶零穿仓风险）。\n"
     "• 门槛：仅当净收权利金 ≥ $0.30/股 且 回报风险比 RoR ≥ 20% 才下单，权利金太薄直接跳过不硬做。\n"
-    "• 离场：浮盈达 85% 或残值 ≤ $0.08 自动止盈；否则拿至周五 15:35 ET 强平（防行权/针刺）。保守全凯利 51.3%，建议实盘 1R = 2.5%~5%。"
+    "• 离场：默认拿至周五到期前（浮盈达 85% 或残值 ≤ $0.08 提前止盈，否则周五 15:35 ET 强平）。保守全凯利 51.3%，建议实盘 1R = 2.5%~5%。"
 )
 
 S2_SUMMARY_TEXT = (
@@ -141,7 +141,7 @@ class SettingsPanel(Gtk.Box):
             css_class="info-card",
         )
 
-        # Strategy 1 backtest options strip
+        # Strategy 1 backtest options strip (Spread always holds to Friday expiry by default)
         bt_frame = Gtk.Frame()
         bt_frame.add_css_class("card-box")
         bt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -149,23 +149,24 @@ class SettingsPanel(Gtk.Box):
         bt_row.set_margin_bottom(6)
         bt_row.set_margin_start(10)
         bt_row.set_margin_end(10)
-        bt_row.append(Gtk.Label(label="期权回测选项：IV/HV"))
+        bt_row.append(Gtk.Label(label="期权回测 IV/HV 倍率:"))
         self._bt_iv_spin = Gtk.SpinButton.new_with_range(0.80, 1.50, 0.05)
         self._bt_iv_spin.set_digits(2)
         self._bt_iv_spin.set_value(1.10)
         self._bt_iv_spin.set_width_chars(6)
         bt_row.append(self._bt_iv_spin)
-        self._bt_hold_fri = Gtk.CheckButton(label="Spread 拿至周五到期（推荐）")
-        self._bt_hold_fri.set_active(True)
-        bt_row.append(self._bt_hold_fri)
+        bt_note = Gtk.Label(label="Spread 默认拿至周五到期")
+        bt_note.add_css_class("muted")
+        bt_row.append(bt_note)
         bt_frame.set_child(bt_row)
         left_col.append(bt_frame)
 
-        g1 = self._section(left_col, "1. 启用开关与周三信号")
+        g1 = self._section(left_col, "1. 启用开关、周三信号与周四补单")
         self._add_switch(g1, 0, "s1_enabled", "启用策略 1 自动调度（USO 期权）")
         self._add_switch(g1, 1, "require_wed_below_prev_fri", "前置过滤（USO 周三价 < 上周五收盘）")
-        self._add_spin(g1, 2, "eval_minutes_before_close", "周三收盘前评估分钟数", 5, 180, 1, 0)
-        self._add_switch(g1, 3, "skip_friday_holiday_spread", "周五休市周自动跳过 Spread")
+        self._add_switch(g1, 2, "s1_thu_makeup_enabled", "周三未成时周四 09:40~10:00 自动补单（须仍 < 上周五且达门槛）")
+        self._add_spin(g1, 3, "eval_minutes_before_close", "周三收盘前评估分钟数", 5, 180, 1, 0)
+        self._add_switch(g1, 4, "skip_friday_holiday_spread", "周五休市周自动跳过 Spread")
 
         g2 = self._section(left_col, "2. 策略类型与选腿（默认 Delta 0.35 / 0.15）")
         self._add_dropdown(g2, 0, "strategy_type", "策略类型", [
@@ -380,4 +381,4 @@ class SettingsPanel(Gtk.Box):
 
     def _handle_backtest(self, strategy: str = "s1") -> None:
         vals = self.collect_values()
-        self._on_backtest(vals, strategy, round(self._bt_iv_spin.get_value(), 2), self._bt_hold_fri.get_active())
+        self._on_backtest(vals, strategy, round(self._bt_iv_spin.get_value(), 2), True)

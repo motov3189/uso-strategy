@@ -244,6 +244,18 @@ def week_schedule(ref_date: date, settings: Settings) -> WeekSchedule:
     )
 
 
+def s1_thu_makeup_window(sched: WeekSchedule) -> tuple[datetime | None, datetime | None]:
+    """Return Strategy 1 Thursday morning makeup window (09:40~10:00 ET) if Thursday is open."""
+    if sched.skip_reason is not None:
+        return None, None
+    thu_close = session_close_et(sched.thu_date)
+    if thu_close is None:
+        return None, None
+    start = datetime.combine(sched.thu_date, time(9, 40), tzinfo=ET)
+    end = datetime.combine(sched.thu_date, time(10, 0), tzinfo=ET)
+    return start, end
+
+
 def futures_week_schedule(ref_date: date, settings: Settings) -> WeekSchedule:
     """Compute exact ET schedule for Strategy 2 (Crude Oil Futures /MCL or /CL)."""
     monday = ref_date - timedelta(days=ref_date.weekday())

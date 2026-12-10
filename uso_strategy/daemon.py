@@ -15,7 +15,7 @@ from typing import Any, Callable
 from aiohttp import web
 
 from . import SYMBOL, __version__
-from .calendar import ET, WeekSchedule, futures_week_schedule, is_regular_market_open, week_schedule
+from .calendar import ET, WeekSchedule, futures_week_schedule, is_regular_market_open, s1_thu_makeup_window, week_schedule
 from .config import DaemonConfig, Settings
 from .engine import (
     ContractPlan,
@@ -83,6 +83,8 @@ class UsoStrategyDaemon:
         self._last_mtm: dict[int, dict[str, Any]] = {}
         self._close_cooldown_until: dict[int, float] = {}
         self._no_retroactive_live_weeks: set[str] = set()
+        self._thu_makeup_attempted: set[tuple[str, str]] = set()
+        self._last_eval_bars: list[Any] = []
         self._cached_health: dict[str, Any] | None = None
         self._cached_health_ts: float = 0.0
         self._stop_event = asyncio.Event()
@@ -140,6 +142,7 @@ class UsoStrategyDaemon:
         sched = week_schedule(now_et.date(), self.settings)
         health = self._get_health(force=True)
         bars = self.bridge.fetch_daily_bars()
+        self._last_eval_bars = list(bars)
         spot = self.bridge.fetch_spot_price()
         sig = evaluate_signal(bars, spot, sched.prev_fri_date, self.settings)
 
@@ -315,7 +318,13 @@ class UsoStrategyDaemon:
         self._emit_event("INFO", "preview", f"Schwab 预演完成：{self._last_eval_plan.strategy_type} {self._last_eval_sizing.contracts} 手 @ ${px:.2f}。")
         return {"spec": spec, "preview": preview_resp, "evaluation": ev}
 
-    def execute_entry_sync(self, *, manual: bool = False, plan_hash: str | None = None) -> dict[str, Any]:
+    def execute_entry_sync(
+        self,
+        *,
+        manual: bool = False,
+        plan_hash: str | None = None,
+        thu_makeup: bool = False,
+    ) -> dict[str, Any]:
         now_et = self._now().astimezone(ET)
         sched = week_schedule(now_et.date(), self.settings)
         mode = self.settings.mode
@@ -350,15 +359,41 @@ class UsoStrategyDaemon:
         plan = self._last_eval_plan
         sizing = self._last_eval_sizing
 
+        # Strict Thursday makeup guard: require BOTH Wed completed close < Prev Fri AND Thu live < Prev Fri
+        if thu_makeup and not manual and self.settings.require_wed_below_prev_fri:
+            wed_str = sched.wed_date.isoformat()
+            wed_bar = next((b for b in self._last_eval_bars if getattr(b, "date", None) == wed_str), None)
+            if wed_bar is not None and wed_bar.close >= sig.prev_fri_close:
+                msg = (
+                    f"[策略1·周四补单跳过] 本周三收盘 ${wed_bar.close:.2f} ≥ 上周五 ${sig.prev_fri_close:.2f}，"
+                    f"周三原信号未成立，禁止周四补单。"
+                )
+                self.store.upsert_cycle(
+                    iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
+                    state="SKIPPED_SIGNAL", strategy_type=self.settings.strategy_type,
+                    prev_fri_date=sig.prev_fri_date, prev_fri_close=sig.prev_fri_close,
+                    eval_price=sig.eval_price, signal_triggered=0,
+                    skip_reason="THU_MAKEUP_WED_NOT_BELOW_PREV_FRI",
+                )
+                self._emit_event("INFO", "thu_makeup_skip", msg)
+                return {"ok": False, "detail": "THU_MAKEUP_WED_NOT_BELOW_PREV_FRI"}
+
         if not manual and not sig.triggered:
+            tag = "[策略1·周四补单跳过]" if thu_makeup else f"本周 {sched.week_key}"
             self.store.upsert_cycle(
                 iso_year=sched.iso_year, iso_week=sched.iso_week, mode=mode,
                 state="SKIPPED_SIGNAL", strategy_type=self.settings.strategy_type,
                 prev_fri_date=sig.prev_fri_date, prev_fri_close=sig.prev_fri_close,
                 eval_price=sig.eval_price, signal_triggered=0, skip_reason=sig.reason,
             )
-            self._emit_event("INFO", "signal_skip", f"本周 {sched.week_key} 未满足周三低于上周五（${sig.eval_price:.2f} vs ${sig.prev_fri_close:.2f}），跳过。", notify=True)
+            self._emit_event("INFO", "signal_skip", f"{tag} 当前价 ${sig.eval_price:.2f} ≥ 上周五收盘 ${sig.prev_fri_close:.2f}，跳过。", notify=True)
             return {"ok": False, "detail": sig.reason}
+
+        if thu_makeup and not manual:
+            self._emit_event(
+                "INFO", "thu_makeup_trigger",
+                f"[策略1·周四补单] 周三未成，周四复核满足 USO=${sig.eval_price:.2f} < 上周五 ${sig.prev_fri_close:.2f}，检查选腿与门槛。",
+            )
 
         if plan is None:
             reason = (self._last_eval or {}).get("selection_skip_reason") or "SKIPPED_LIQUIDITY"
@@ -753,7 +788,7 @@ class UsoStrategyDaemon:
                 if is_regular_market_open(now_et) or (has_fut and now_et.weekday() < 5):
                     await asyncio.to_thread(self.monitor_active_cycles_sync)
 
-            # 2. Strategy 1 (USO Options) auto-entry window
+            # 2. Strategy 1 (USO Options) auto-entry window (Wed close + optional Thu 09:40~10:00 ET makeup)
             if self.settings.s1_enabled:
                 sched = week_schedule(now_et.date(), self.settings)
                 if (sched.eval_dt_et is not None
@@ -766,6 +801,21 @@ class UsoStrategyDaemon:
                                 await asyncio.to_thread(self.execute_entry_sync, manual=False)
                             except Exception as exc:
                                 self._emit_event("ERROR", "auto_entry_error", f"[策略1] 自动评估/开仓异常：{exc}", notify=True, urgent=True)
+                elif self.settings.s1_thu_makeup_enabled:
+                    mk_start, mk_end = s1_thu_makeup_window(sched)
+                    mk_key = (sched.week_key, self.settings.mode)
+                    if (mk_start is not None and mk_end is not None
+                            and mk_start <= now_et < mk_end
+                            and mk_key not in self._thu_makeup_attempted):
+                        if self.store.can_open_in_week(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL):
+                            existing = self.store.get_cycle(sched.iso_year, sched.iso_week, self.settings.mode, symbol=SYMBOL)
+                            # Allow makeup for any Wednesday miss EXCEPT already-verified SKIPPED_SIGNAL / SKIPPED_HOLIDAY
+                            if existing is None or existing["state"] not in ("SKIPPED_SIGNAL", "SKIPPED_HOLIDAY"):
+                                self._thu_makeup_attempted.add(mk_key)
+                                try:
+                                    await asyncio.to_thread(self.execute_entry_sync, manual=False, thu_makeup=True)
+                                except Exception as exc:
+                                    self._emit_event("ERROR", "thu_makeup_error", f"[策略1·周四补单] 自动补单异常：{exc}", notify=True, urgent=True)
 
             # 3. Strategy 2 (Crude Oil Futures) auto-entry window
             if self.settings.s2_enabled:

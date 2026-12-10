@@ -114,6 +114,7 @@ class Settings:
     # 策略 1：USO 期权开关与信号
     s1_enabled: bool = True
     require_wed_below_prev_fri: bool = True
+    s1_thu_makeup_enabled: bool = True         # 周三未交易成功时，周四 09:40~10:00 ET 严格复核补单
     eval_minutes_before_close: int = 15
     skip_friday_holiday_spread: bool = True
 
@@ -184,6 +185,7 @@ class Settings:
 
         self.s1_enabled = bool(self.s1_enabled)
         self.require_wed_below_prev_fri = bool(self.require_wed_below_prev_fri)
+        self.s1_thu_makeup_enabled = bool(self.s1_thu_makeup_enabled)
         self.eval_minutes_before_close = int(self.eval_minutes_before_close)
         self.skip_friday_holiday_spread = bool(self.skip_friday_holiday_spread)
 

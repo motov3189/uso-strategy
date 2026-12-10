@@ -168,3 +168,42 @@ async def test_midweek_mode_switch_keeps_monitoring_open_live_and_blocks_retroac
     assert store.get_cycle_by_id(c["id"])["state"] == "CLOSED"
     assert len(bridge.placed) == 1
     daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_s1_thu_makeup_triggers_when_wed_missed_and_skips_when_thu_gaps_above_prev_fri(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    # Case 1: Thursday 09:45 ET, Wed was SKIPPED_UNFILLED, Thu spot ($137.0) < Prev Fri ($138.58) -> MUST makeup open!
+    clock = [datetime(2026, 12, 10, 9, 45, tzinfo=ET)]
+    bridge = MockGatewayBridge()
+    dcfg = DaemonConfig(host="127.0.0.1", port=8795, token="tok")
+    s = Settings(mode="PAPER", s1_enabled=True, s1_thu_makeup_enabled=True, desktop_notifications=False)
+    s.save()
+    store = StateStore(tmp_path / "db1.sqlite3")
+    store.upsert_cycle(
+        iso_year=2026, iso_week=50, mode="PAPER", state="SKIPPED_UNFILLED",
+        strategy_type="bull_put_spread", prev_fri_date="2026-12-04",
+        prev_fri_close=138.58, eval_price=137.22, signal_triggered=1,
+    )
+    daemon = UsoStrategyDaemon(
+        settings=s, daemon_cfg=dcfg, store=store, bridge=bridge,
+        now_fn=lambda: clock[0], sleep_fn=lambda _: None,
+    )
+    await daemon.tick_once()
+    c = store.get_cycle(2026, 50, "PAPER")
+    assert c is not None and c["state"] == "OPEN"
+    daemon.close()
+
+    # Case 2: Thursday 09:45 ET, but Thu spot ($139.50) gapped ABOVE Prev Fri ($138.58) -> MUST SKIP!
+    bridge2 = MockGatewayBridge()
+    bridge2.fetch_spot_price = lambda: 139.50
+    store2 = StateStore(tmp_path / "db2.sqlite3")
+    daemon2 = UsoStrategyDaemon(
+        settings=s, daemon_cfg=dcfg, store=store2, bridge=bridge2,
+        now_fn=lambda: clock[0], sleep_fn=lambda _: None,
+    )
+    await daemon2.tick_once()
+    c2 = store2.get_cycle(2026, 50, "PAPER")
+    assert c2 is not None and c2["state"] == "SKIPPED_SIGNAL"
+    daemon2.close()

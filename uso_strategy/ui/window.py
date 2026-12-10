@@ -172,7 +172,7 @@ class MainWindow(Gtk.ApplicationWindow):
         box.append(top)
 
         s1_desc = Gtk.Label(
-            label="规则速记：周三15:45 USO < 上周五收盘 → Schwab 卖当周周五 Bull Put Spread (Delta 0.35/0.15，RoR≥20% & 权利金≥$0.30)，85%止盈或周五15:35强平。"
+            label="规则速记：周三15:45 USO < 上周五收盘（未成则周四09:40复核补单）→ Schwab 卖当周周五 Bull Put Spread (Delta 0.35/0.15，RoR≥20% & 权利金≥$0.30)，默认拿至周五(85%止盈或15:35强平)。"
         )
         s1_desc.set_xalign(0)
         s1_desc.set_wrap(True)
