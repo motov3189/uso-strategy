@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Rounded app icon background gradient -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+
+    <!-- Subtle top highlight on app tile -->
+    <linearGradient id="tileRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+
+    <!-- Metallic amber-gold steel barrel body -->
+    <linearGradient id="barrelBody" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#92400E"/>
+      <stop offset="22%" stop-color="#D97706"/>
+      <stop offset="44%" stop-color="#FBBF24"/>
+      <stop offset="72%" stop-color="#B45309"/>
+      <stop offset="100%" stop-color="#78350F"/>
+    </linearGradient>
+
+    <!-- Dark obsidian center band on barrel -->
+    <linearGradient id="darkBand" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="35%" stop-color="#334155"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+
+    <!-- Metallic steel hoops / ribs -->
+    <linearGradient id="hoop" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#451A03"/>
+      <stop offset="28%" stop-color="#FDE68A"/>
+      <stop offset="52%" stop-color="#F59E0B"/>
+      <stop offset="85%" stop-color="#92400E"/>
+      <stop offset="100%" stop-color="#451A03"/>
+    </linearGradient>
+
+    <!-- Barrel top lid -->
+    <linearGradient id="lidGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="50%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#78350F"/>
+    </linearGradient>
+
+    <!-- Oil droplet gradient -->
+    <linearGradient id="oilDrop" x1="25%" y1="10%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="45%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+
+    <!-- Drop shadow for barrel -->
+    <filter id="shadow" x="-15%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <!-- App Tile Base -->
+  <rect x="12" y="12" width="232" height="232" rx="52" ry="52" fill="url(#bg)"/>
+  <rect x="13.5" y="13.5" width="229" height="229" rx="50.5" ry="50.5" fill="none" stroke="url(#tileRim)" stroke-width="3"/>
+
+  <!-- Subtle background radial glow behind barrel -->
+  <ellipse cx="128" cy="136" rx="76" ry="70" fill="#F59E0B" opacity="0.10"/>
+
+  <!-- Floor shadow under barrel -->
+  <ellipse cx="128" cy="208" rx="64" ry="12" fill="#000000" opacity="0.45"/>
+
+  <!-- Oil Barrel Group -->
+  <g filter="url(#shadow)">
+    <!-- Main cylindrical body -->
+    <path d="M 72 62 L 184 62 L 184 192 C 184 203 159 211 128 211 C 97 211 72 203 72 192 Z" fill="url(#barrelBody)"/>
+
+    <!-- Dark steel center band (for high-contrast oil drop emblem) -->
+    <path d="M 72 104 C 72 112 97 118 128 118 C 159 118 184 112 184 104 L 184 156 C 184 164 159 170 128 170 C 97 170 72 164 72 156 Z" fill="url(#darkBand)"/>
+
+    <!-- Vertical specular highlight along left-center of barrel -->
+    <rect x="94" y="66" width="16" height="138" rx="8" fill="#FFFFFF" opacity="0.14"/>
+
+    <!-- Bottom Rim -->
+    <path d="M 68 188 C 68 200 95 209 128 209 C 161 209 188 200 188 188 L 188 197 C 188 209 161 218 128 218 C 95 218 68 209 68 197 Z" fill="url(#hoop)"/>
+
+    <!-- Lower Rolling Hoop (Rib 2) -->
+    <path d="M 67 152 C 67 161 94 168 128 168 C 162 168 189 161 189 152 L 189 163 C 189 172 162 179 128 179 C 94 179 67 172 67 163 Z" fill="url(#hoop)"/>
+
+    <!-- Upper Rolling Hoop (Rib 1) -->
+    <path d="M 67 98 C 67 107 94 114 128 114 C 162 114 189 107 189 98 L 189 109 C 189 118 162 125 128 125 C 94 125 67 118 67 109 Z" fill="url(#hoop)"/>
+
+    <!-- Top Rim Collar -->
+    <path d="M 68 58 C 68 68 95 76 128 76 C 161 76 188 68 188 58 L 188 68 C 188 78 161 86 128 86 C 95 86 68 78 68 68 Z" fill="url(#hoop)"/>
+
+    <!-- Top Lid Ellipse -->
+    <ellipse cx="128" cy="58" rx="60" ry="17" fill="url(#lidGrad)"/>
+    <ellipse cx="128" cy="58" rx="50" ry="12.5" fill="#92400E" opacity="0.55"/>
+    <ellipse cx="128" cy="59" rx="46" ry="10.5" fill="#78350F" opacity="0.65"/>
+
+    <!-- Bung cap / oil drum plug on lid -->
+    <ellipse cx="152" cy="57" rx="9" ry="3.8" fill="#1E293B"/>
+    <ellipse cx="152" cy="55.5" rx="9" ry="3.5" fill="#CBD5E1"/>
+    <ellipse cx="104" cy="60" rx="5.5" ry="2.2" fill="#475569"/>
+
+    <!-- Iconic Golden Oil Drop Emblem on Center Dark Band -->
+    <path d="M 128 118 C 128 118 112 136 112 146.5 C 112 155.6 119.2 162.5 128 162.5 C 136.8 162.5 144 155.6 144 146.5 C 144 136 128 118 128 118 Z" fill="url(#oilDrop)"/>
+    <!-- Specular shine inside oil drop -->
+    <path d="M 122.5 141 C 120 144.5 120 149.5 122.5 152.5" fill="none" stroke="#FEF9C3" stroke-width="3" stroke-linecap="round" opacity="0.85"/>
+  </g>
+
+  <!-- Small crisp emerald bull-trend badge in bottom-right corner -->
+  <g transform="translate(174, 174)">
+    <circle cx="24" cy="24" r="24" fill="#10B981" stroke="#0F172A" stroke-width="5"/>
+    <path d="M 13 30 L 21 22 L 26 27 L 35 16" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 27 16 L 35 16 L 35 24" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

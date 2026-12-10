@@ -29,15 +29,33 @@ exec "$PROJECT_DIR/run.sh" daemon "\$@"
 EOF
 chmod +x "$HOME/.local/bin/uso-strategy-daemon"
 
+# Install custom oil-barrel app icon into user hicolor icon theme
+ICON_SVG="$PROJECT_DIR/uso_strategy/assets/io.github.usostrategy.svg"
+ICON_SCALABLE="$HOME/.local/share/icons/hicolor/scalable/apps/io.github.usostrategy.svg"
+ICON_PNG="$HOME/.local/share/icons/hicolor/256x256/apps/io.github.usostrategy.png"
+if [[ -f "$ICON_SVG" ]]; then
+    mkdir -p "$(dirname "$ICON_SCALABLE")" "$(dirname "$ICON_PNG")"
+    cp "$ICON_SVG" "$ICON_SCALABLE"
+    python3 - "$ICON_SVG" "$ICON_PNG" <<'PY' || true
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(sys.argv[1], 256, 256, True)
+pb.savev(sys.argv[2], "png", [], [])
+PY
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+
 # Install desktop launcher (app menu + Desktop)
 mkdir -p "$HOME/.local/share/applications"
 cat > "$HOME/.local/share/applications/io.github.usostrategy.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=USO Strategy
-Comment=USO 周度规则期权自动交易系统
+Comment=USO 期权 & /MCL 原油期货自动交易系统
 Exec=bash -c 'systemctl --user is-active --quiet uso-strategy-daemon.service || systemctl --user start uso-strategy-daemon.service; exec "$HOME/.local/bin/uso-strategy"'
-Icon=utilities-system-monitor
+Icon=io.github.usostrategy
 Terminal=false
 Categories=Finance;Utility;
 StartupNotify=true
@@ -47,6 +65,7 @@ if [[ -d "$HOME/Desktop" ]]; then
     cp "$HOME/.local/share/applications/io.github.usostrategy.desktop" "$HOME/Desktop/USO-Strategy.desktop"
     chmod +x "$HOME/Desktop/USO-Strategy.desktop"
     command -v gio >/dev/null 2>&1 && gio set "$HOME/Desktop/USO-Strategy.desktop" metadata::trusted true 2>/dev/null || true
+    touch "$HOME/Desktop/USO-Strategy.desktop"
 fi
 
 # Install systemd --user daemon unit
