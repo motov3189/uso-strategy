@@ -465,7 +465,7 @@ class UsoStrategyDaemon:
                 ref_d = date.fromisoformat(cycle["prev_fri_date"]) + timedelta(days=5) if cycle.get("prev_fri_date") else now_et.date()
                 f_sched = futures_week_schedule(ref_d, self.settings)
                 # For LIVE futures with resting broker OCO orders, let Tradovate execute TP/SL natively
-                # (avoid racing broker OCO and risking a double-sell); daemon still enforces 16:45 ET forced close.
+                # (avoid racing broker OCO and risking a double-sell); daemon still enforces 16:40 ET forced close.
                 is_live_fut = str(cycle.get("mode") or "").upper() == "LIVE"
                 eff_stop = None if (is_live_fut and cycle.get("stop_order_id")) else (
                     float(cycle["stop_price"]) if cycle.get("stop_price") is not None else None

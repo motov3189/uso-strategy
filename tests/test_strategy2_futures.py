@@ -37,12 +37,12 @@ def _cl_bars():
 
 
 def test_futures_schedule_wed_close_vs_thu_open():
-    s1 = Settings(s2_entry_timing="wed_close", s2_exit_timing="thu_close", s2_exit_minutes_before_1700=15)
+    s1 = Settings(s2_entry_timing="wed_close", s2_exit_timing="thu_close")
     sch1 = futures_week_schedule(date(2026, 12, 9), s1)
     assert sch1.eval_dt_et.date() == date(2026, 12, 9)
     assert sch1.eval_dt_et.hour == 15 and sch1.eval_dt_et.minute == 55
     assert sch1.exit_dt_et.date() == date(2026, 12, 10)
-    assert sch1.exit_dt_et.hour == 16 and sch1.exit_dt_et.minute == 45
+    assert sch1.exit_dt_et.hour == 16 and sch1.exit_dt_et.minute == 40
 
     s2 = Settings(s2_entry_timing="thu_open", s2_exit_timing="thu_close")
     sch2 = futures_week_schedule(date(2026, 12, 9), s2)

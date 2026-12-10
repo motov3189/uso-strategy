@@ -161,8 +161,8 @@ class Settings:
     s2_symbol: str = "/MCL"
     s2_require_wed_below_prev_fri: bool = True
     s2_entry_timing: str = "wed_close"         # wed_close (16:00 ET) | thu_open (09:30 ET)
-    s2_exit_timing: str = "thu_close"          # thu_close (16:45 ET) | fri_close (16:45 ET)
-    s2_exit_minutes_before_1700: int = 15      # 默认 16:45 ET 收盘前平仓
+    s2_exit_timing: str = "thu_close"          # thu_close (16:40 ET) | fri_close (16:40 ET)
+    s2_exit_minutes_before_1700: int = 20      # 默认 16:40 ET 收盘前平仓
     s2_stop_mode: str = "atr"                  # atr | pct | none
     s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 宽灾难止损
     s2_stop_pct: float = 2.5                   # 固定百分比止损

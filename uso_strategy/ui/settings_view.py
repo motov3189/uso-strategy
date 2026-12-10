@@ -148,8 +148,8 @@ class SettingsPanel(Gtk.ScrolledWindow):
             ("thu_open", "周四美东 09:30（只做美股日盘）"),
         ])
         self._add_dropdown(g6, 4, "s2_exit_timing", "时间离场窗口", [
-            ("thu_close", "周四收盘前平仓（推荐 · 16:45 ET）"),
-            ("fri_close", "周五收盘前平仓（16:45 ET）"),
+            ("thu_close", "周四收盘前平仓（推荐 · 16:40 ET）"),
+            ("fri_close", "周五收盘前平仓（16:40 ET）"),
         ])
         self._add_spin(g6, 5, "s2_exit_minutes_before_1700", "收盘前提前平仓分钟数（17:00 ET 前）", 5, 180, 1, 0)
         self._add_dropdown(g6, 6, "s2_stop_mode", "保护止损模式", [
