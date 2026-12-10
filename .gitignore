@@ -1,34 +1,15 @@
-# Environment & secrets
-.env
-.env.*
-*.pem
-*.key
-
-# Local trading data & databases (keep private out of public repo)
-data/
-local/
-logs/
-*.db
-*.sqlite
-*.sqlite3
-*.sqlite3-*
-*.csv
-*.xlsx
-
 # Python
 __pycache__/
 *.py[cod]
 .venv/
-venv/
+*.egg-info/
 .pytest_cache/
-
-# Node / Web
-node_modules/
 dist/
 build/
-.vite/
 
-# OS / Editor
-.DS_Store
-.vscode/
-.idea/
+# Local runtime & secrets
+.runtime/
+*.sqlite3
+*.sqlite3-*
+*.log
+.env
