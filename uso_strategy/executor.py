@@ -239,6 +239,9 @@ class GatewayBridge:
     def tradovate_positions(self, *, account: str | None = None) -> list[dict]:
         return self._call_gw(lambda: self.trading.tradovate_positions(account=account or None))
 
+    def tradovate_orders(self, *, account: str | None = None) -> list[dict]:
+        return self._call_gw(lambda: self.trading.tradovate_orders(account=account or None))
+
     def fetch_spot_price(self) -> float:
         payload = self._call_gw(lambda: self.market.get("/quotes", {"symbols": SYMBOL, "fields": "quote"}))
         entry = payload.get(SYMBOL) or {}
@@ -1203,10 +1206,11 @@ class OrderExecutor:
             if actual == expected:
                 continue
             if actual == 0:
-                # Inspect OCO TP / SL legs to capture exact broker fill price & realized PnL
+                # Inspect OCO TP / SL legs first; if canceled, inspect Tradovate filled Sell orders for this strategy's symbol
                 exit_px: float | None = None
                 exit_reason = "STOP_OR_MANUAL_CLOSE"
                 filled_oid = ""
+                canceled_legs: list[tuple[str, str]] = []
                 for leg_kind, oid_key, reason_tag, fallback_key in (
                     ("TP", "tp_order_id", "PROFIT_TAKE_OCO", "take_profit_price"),
                     ("STOP", "stop_order_id", "STOP_LOSS_OCO", "stop_price"),
@@ -1223,8 +1227,60 @@ class OrderExecutor:
                             exit_reason = reason_tag
                             filled_oid = str(leg_oid)
                             break
+                        if st in DEAD_STATUSES:
+                            canceled_legs.append((leg_kind, str(leg_oid)))
                     except Exception:
                         continue
+
+                # Fallback: query Tradovate orders strictly for this cycle's futures root (/MCL or /CL)
+                if exit_px is None and hasattr(self.bridge, "tradovate_orders"):
+                    try:
+                        root = str(c.get("symbol") or "").strip().upper().lstrip("/")
+                        opened_utc: datetime | None = None
+                        if c.get("opened_at"):
+                            try:
+                                opened_utc = datetime.fromisoformat(str(c["opened_at"])).astimezone(ET)
+                            except ValueError:
+                                opened_utc = None
+                        tv_ords = self.bridge.tradovate_orders(account=tv_account or None) or []
+                        matched_closes: list[tuple[str, dict]] = []
+                        for o in tv_ords:
+                            if not isinstance(o, dict):
+                                continue
+                            o_sym = str(o.get("symbol") or "").strip().upper().lstrip("/")
+                            if not root or not o_sym.startswith(root):
+                                continue
+                            if str(o.get("action") or "").strip().upper() != "SELL":
+                                continue
+                            o_st = str(o.get("ordStatus") or o.get("status") or "").strip().upper()
+                            if o_st not in FILLED_STATUSES:
+                                continue
+                            ts_s = str(o.get("fillTimestamp") or o.get("timestamp") or "")
+                            if opened_utc is not None and ts_s:
+                                try:
+                                    o_dt = datetime.fromisoformat(ts_s.replace("Z", "+00:00")).astimezone(ET)
+                                    if o_dt < opened_utc - timedelta(seconds=5):
+                                        continue
+                                except ValueError:
+                                    pass
+                            matched_closes.append((ts_s, o))
+                        if matched_closes:
+                            matched_closes.sort(key=lambda pair: pair[0], reverse=True)
+                            best_o = matched_closes[0][1]
+                            px = _extract_fill_price(best_o, 0.0)
+                            if px > 0:
+                                exit_px = px
+                                exit_reason = "EXTERNAL_CLOSE_SYNCED"
+                                filled_oid = _extract_order_id(best_o)
+                    except Exception:
+                        pass
+
+                for leg_kind, leg_oid in canceled_legs:
+                    self.store.record_order_attempt(
+                        cycle_id=c["id"], side=leg_kind, broker_order_id=leg_oid,
+                        order_type=f"{leg_kind}(OCO)", quantity=expected,
+                        status="CANCELED", detail="平仓后券商端 OCO 子单已撤销",
+                    )
 
                 if exit_px is not None and c.get("entry_price") is not None:
                     mult = float(c.get("multiplier") or 100.0)
@@ -1242,7 +1298,7 @@ class OrderExecutor:
                         realized_pnl_usd=pnl_usd, realized_pnl_r=pnl_r,
                         closed_at=self._now().isoformat(timespec="seconds"),
                     )
-                    msg = f"[策略2·OCO成交] {c['week_key']} {c['symbol']} 已触发 {exit_reason} @ ${exit_px:.2f}，盈亏 ${pnl_usd:+.2f} ({pnl_r:+.2f}R)。"
+                    msg = f"[策略2·平仓同步] {c['week_key']} {c['symbol']} 已平仓 ({exit_reason}) @ ${exit_px:.2f}，盈亏 ${pnl_usd:+.2f} ({pnl_r:+.2f}R)。"
                     self.store.add_event("INFO", "s2_reconcile_oco_fill", msg)
                     notes.append(msg)
                 else:

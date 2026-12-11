@@ -44,14 +44,14 @@ def test_futures_schedule_wed_close_vs_thu_open():
     assert sch0.eval_dt_et.date() == date(2026, 12, 9)
     assert sch0.eval_dt_et.hour == 18 and sch0.eval_dt_et.minute == 5
     assert sch0.exit_dt_et.date() == date(2026, 12, 10)
-    assert sch0.exit_dt_et.hour == 16 and sch0.exit_dt_et.minute == 40
+    assert sch0.exit_dt_et.hour == 16 and sch0.exit_dt_et.minute == 39
 
     s1 = Settings(s2_entry_timing="wed_close", s2_exit_timing="thu_close")
     sch1 = futures_week_schedule(date(2026, 12, 9), s1)
     assert sch1.eval_dt_et.date() == date(2026, 12, 9)
     assert sch1.eval_dt_et.hour == 15 and sch1.eval_dt_et.minute == 55
     assert sch1.exit_dt_et.date() == date(2026, 12, 10)
-    assert sch1.exit_dt_et.hour == 16 and sch1.exit_dt_et.minute == 40
+    assert sch1.exit_dt_et.hour == 16 and sch1.exit_dt_et.minute == 39
 
     s2 = Settings(s2_entry_timing="thu_open", s2_exit_timing="thu_close")
     sch2 = futures_week_schedule(date(2026, 12, 9), s2)
@@ -252,6 +252,39 @@ def test_live_futures_three_leg_oso_oco_and_reconcile(tmp_path):
     assert closed["exit_reason"] == "PROFIT_TAKE_OCO"
     assert closed["exit_price"] == pytest.approx(tp_fill, abs=0.01)
     assert closed["realized_pnl_r"] == pytest.approx(0.5, abs=0.02)
+
+
+def test_reconcile_live_futures_backfills_external_close_ignoring_unrelated_symbols(tmp_path):
+    store = StateStore(tmp_path / "db.sqlite3")
+    bridge = FakeDualBridge()
+    ex = OrderExecutor(bridge, store, now_fn=lambda: datetime(2026, 12, 10, 16, 40, 21, tzinfo=ET), sleep_fn=lambda _: None)
+    store.upsert_cycle(
+        iso_year=2026, iso_week=50, mode="LIVE", state="OPEN",
+        strategy_type="futures_long", symbol="/MCL", short_symbol="/MCLF27",
+        prev_fri_date="2026-12-04", contracts=1, multiplier=100.0,
+        entry_price=81.87, stop_price=78.73, take_profit_price=83.44,
+        actual_max_risk_usd=314.0, tp_order_id="743799140141", stop_order_id="743799140142",
+        opened_at="2026-12-09T22:40:16-05:00",
+    )
+    # OCO legs were canceled by external 16:40 flattener; broker has both unrelated MES and our MCLF7 close
+    bridge.tradovate_get_order = lambda oid: {"id": int(oid), "ordStatus": "Canceled"}
+    bridge.tradovate_orders = lambda account=None: [
+        {"id": 999999, "symbol": "MESZ6", "action": "Sell", "ordStatus": "Filled", "avgFillPrice": 7250.0, "fillTimestamp": "2026-12-10T21:40:02Z"},
+        {"id": 743799140198, "symbol": "MCLF7", "action": "Sell", "ordStatus": "Filled", "avgFillPrice": 81.43, "fillTimestamp": "2026-12-10T21:40:01Z"},
+    ]
+    notes = ex.reconcile_live_futures(tv_account="DEMO1")
+    assert any("EXTERNAL_CLOSE_SYNCED" in n for n in notes)
+    c = store.get_cycle(2026, 50, "LIVE", symbol="/MCL")
+    assert c["state"] == "CLOSED"
+    assert c["exit_price"] == pytest.approx(81.43, abs=0.01)
+    assert c["realized_pnl_usd"] == pytest.approx(-44.0, abs=0.01)
+    assert c["realized_pnl_r"] == pytest.approx(-44.0 / 314.0, abs=0.005)
+    hist = store.history_summary("LIVE", strategy_filter="s2")
+    assert hist["closed_trades"] == 1
+    assert hist["total_usd"] == pytest.approx(-44.0, abs=0.01)
+    assert any(o["side"] == "CLOSE" and o["broker_order_id"] == "743799140198" for o in hist["orders"])
+    assert any(o["side"] == "TP" and o["status"] == "CANCELED" for o in hist["orders"])
+    assert any(o["side"] == "STOP" and o["status"] == "CANCELED" for o in hist["orders"])
 
 
 def test_run_futures_backtest_on_real_5y_mcl_csv():

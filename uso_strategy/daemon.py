@@ -483,8 +483,11 @@ class UsoStrategyDaemon:
             except Exception as exc:
                 self._emit_event("WARN", "s2_reconcile_error", f"期货对账查询失败：{exc}")
 
-        # Re-read active cycles in case reconciliation closed or paused one
+        # Re-read active cycles in case reconciliation closed or paused one, and prune stale MTM entries!
         active = self.store.find_active_cycles(mode=None)
+        active_ids = {c["id"] for c in active if c["state"] == "OPEN"}
+        for stale_id in [k for k in list(self._last_mtm.keys()) if k not in active_ids]:
+            self._last_mtm.pop(stale_id, None)
         for cycle in active:
             cid = cycle["id"]
             if cycle["state"] != "OPEN":
@@ -500,7 +503,7 @@ class UsoStrategyDaemon:
                 ref_d = date.fromisoformat(cycle["prev_fri_date"]) + timedelta(days=5) if cycle.get("prev_fri_date") else now_et.date()
                 f_sched = futures_week_schedule(ref_d, self.settings)
                 # For LIVE futures with resting broker OCO orders, let Tradovate execute TP/SL natively
-                # (avoid racing broker OCO and risking a double-sell); daemon still enforces 16:40 ET forced close.
+                # (avoid racing broker OCO and risking a double-sell); daemon still enforces 16:39 ET forced close.
                 is_live_fut = str(cycle.get("mode") or "").upper() == "LIVE"
                 eff_stop = None if (is_live_fut and cycle.get("stop_order_id")) else (
                     float(cycle["stop_price"]) if cycle.get("stop_price") is not None else None

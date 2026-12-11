@@ -67,7 +67,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._state: dict[str, Any] | None = None
         self._suppress_mode_signal = False
         self._settings_loaded = False
-        self._history_mode = "PAPER"
+        self._history_mode = "LIVE"
+        self._history_mode_synced = False
         self._history_strategy = "all"
 
         self._build_ui()
@@ -139,7 +140,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._nb = Gtk.Notebook()
         self._nb.set_vexpand(True)
         self._nb.append_page(self._build_positions_tab(), Gtk.Label(label="持仓与委托"))
-        self._nb.append_page(self._build_history_tab(), Gtk.Label(label="历史复盘 & R曲线"))
+        self._nb.append_page(self._build_history_tab(), Gtk.Label(label="历史盈亏 & 订单复盘"))
         self._kelly_panel = KellyAdvisorPanel(on_apply_tier=self._on_apply_kelly_tier)
         self._nb.append_page(self._kelly_panel, Gtk.Label(label="凯利仓位参考"))
         self._settings_panel = SettingsPanel(
@@ -240,7 +241,7 @@ class MainWindow(Gtk.ApplicationWindow):
         box.append(top)
 
         s2_desc = Gtk.Label(
-            label="规则速记：/MCL 周三价 < 上周五收盘 → 周三18:05 ET Tradovate 做多(日内保证金$100/手)，原子挂 OCO 止盈+0.50R / 止损-1.0×ATR，周四16:40 ET 撤单平仓。"
+            label="规则速记：/MCL 周三价 < 上周五收盘 → 周三18:05 ET Tradovate 做多(日内保证金$100/手)，原子挂 OCO 止盈+0.50R / 止损-1.0×ATR，周四16:39 ET 撤单平仓。"
         )
         s2_desc.set_xalign(0)
         s2_desc.set_wrap(True)
@@ -318,7 +319,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         top.append(Gtk.Label(label="查看账本："))
-        self._hist_dd = Gtk.DropDown.new_from_strings(["PAPER（模拟盘）", "LIVE（实盘）", "DRY_RUN（观察）"])
+        self._hist_dd = Gtk.DropDown.new_from_strings(["LIVE（实盘）", "PAPER（模拟盘）", "DRY_RUN（观察）"])
         self._hist_dd.connect("notify::selected", self._on_hist_mode_changed)
         top.append(self._hist_dd)
         top.append(Gtk.Label(label="策略筛选："))
@@ -333,8 +334,8 @@ class MainWindow(Gtk.ApplicationWindow):
         kpi_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._kpi_labels: dict[str, Gtk.Label] = {}
         for k, title in [
-            ("trades", "已平仓笔数"), ("win_rate", "胜率"), ("total_r", "累计 R"),
-            ("mdd_r", "最大回撤"), ("pf", "总盈亏比 PF"), ("streak", "当前连亏"),
+            ("trades", "已平仓笔数"), ("win_rate", "胜率"), ("total_usd", "累计盈亏 ($)"),
+            ("total_r", "累计 R"), ("mdd_r", "最大回撤"), ("pf", "总盈亏比 PF"), ("streak", "当前连亏"),
         ]:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             card.add_css_class("kpi-card")
@@ -351,15 +352,34 @@ class MainWindow(Gtk.ApplicationWindow):
             self._kpi_labels[k] = v
         box.append(kpi_box)
 
-        self._equity_chart = EquityCurveWidget(height=180)
+        self._equity_chart = EquityCurveWidget(height=145)
         box.append(self._equity_chart)
+
+        lbl_pos = Gtk.Label(label="历史持仓与盈亏明细（含已平仓盈亏 $ / R 及当前活跃周）")
+        lbl_pos.set_xalign(0)
+        lbl_pos.add_css_class("section-title")
+        box.append(lbl_pos)
 
         sc = Gtk.ScrolledWindow()
         sc.set_vexpand(True)
+        sc.set_min_content_height(110)
         self._hist_tv = Gtk.TextView(editable=False, cursor_visible=False)
         self._hist_tv.add_css_class("mono")
         sc.set_child(self._hist_tv)
         box.append(sc)
+
+        lbl_ord = Gtk.Label(label="历史订单与成交记录（开仓 / 止盈 / 止损 / 撤单 / 平仓）")
+        lbl_ord.set_xalign(0)
+        lbl_ord.add_css_class("section-title")
+        box.append(lbl_ord)
+
+        sc_ord = Gtk.ScrolledWindow()
+        sc_ord.set_vexpand(True)
+        sc_ord.set_min_content_height(110)
+        self._hist_orders_tv = Gtk.TextView(editable=False, cursor_visible=False)
+        self._hist_orders_tv.add_css_class("mono")
+        sc_ord.set_child(self._hist_orders_tv)
+        box.append(sc_ord)
         return box
 
     def _build_logs_tab(self) -> Gtk.Widget:
@@ -485,6 +505,12 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self._settings_loaded:
             self._settings_panel.load_values(settings)
             self._settings_loaded = True
+        if not self._history_mode_synced and mode in ("LIVE", "PAPER", "DRY_RUN"):
+            self._history_mode_synced = True
+            hist_modes = ["LIVE", "PAPER", "DRY_RUN"]
+            self._history_mode = mode
+            self._hist_dd.set_selected(hist_modes.index(mode))
+            self._refresh_history_async()
         self._kelly_panel.sync_from_state(st)
 
         # Weekly card header & countdown (Strategy 1)
@@ -667,31 +693,62 @@ class MainWindow(Gtk.ApplicationWindow):
     def _apply_history(self, data: dict[str, Any]) -> None:
         self._kpi_labels["trades"].set_text(str(data.get("closed_trades", 0)))
         self._kpi_labels["win_rate"].set_text(f"{data.get('win_rate_pct', 0):.1f}%")
+        tot_usd = float(data.get("total_usd") or 0.0)
+        self._kpi_labels["total_usd"].set_text(f"${tot_usd:+,.2f}")
         self._kpi_labels["total_r"].set_text(f"{data.get('total_r', 0):+.2f}R")
         self._kpi_labels["mdd_r"].set_text(f"{data.get('max_drawdown_r', 0):.2f}R")
         self._kpi_labels["pf"].set_text(f"{data.get('profit_factor', 0):.2f}")
         self._kpi_labels["streak"].set_text(str(data.get("consecutive_losses", 0)))
 
         pts = [(p["week"], float(p["cum_r"])) for p in (data.get("equity_curve") or [])]
-        self._equity_chart.set_data(pts, title=f"累计收益曲线 ({data.get('mode', '')})")
+        self._equity_chart.set_data(pts, title=f"累计收益曲线 ({data.get('mode', '')} · ${tot_usd:+,.2f})")
 
         cycles = data.get("cycles") or []
         if not cycles:
             self._hist_tv.get_buffer().set_text("该模式下暂无历史周记录。")
-            return
-        header = f"{'周次':<10} {'状态':<24} {'策略':<16} {'手数':>4} {'开仓':>7} {'平仓':>7} {'盈亏$':>9} {'盈亏R':>8}  原因"
-        lines = [header, "-" * 102]
-        for c in cycles:
-            ep = f"${c['entry_price']:.2f}" if c.get("entry_price") is not None else "—"
-            xp = f"${c['exit_price']:.2f}" if c.get("exit_price") is not None else "—"
-            pu = f"{c['realized_pnl_usd']:+.2f}" if c.get("realized_pnl_usd") is not None else "—"
-            pr = f"{c['realized_pnl_r']:+.2f}R" if c.get("realized_pnl_r") is not None else "—"
-            rs = c.get("exit_reason") or c.get("skip_reason") or ""
-            lines.append(
-                f"{c['week_key']:<10} {c['state']:<24} {c['strategy_type']:<16} "
-                f"{int(c.get('contracts') or 0):>4} {ep:>7} {xp:>7} {pu:>9} {pr:>8}  {rs}"
-            )
-        self._hist_tv.get_buffer().set_text("\n".join(lines))
+        else:
+            header = f"{'周次':<9} {'策略':<10} {'合约':<22} {'状态':<18} {'手':>2} {'开仓':>8} {'平仓':>8} {'盈亏$':>9} {'盈亏R':>7}  平仓时间 / 原因"
+            lines = [header, "-" * 124]
+            for c in cycles:
+                st_lbl = "策略2·期货" if c.get("strategy_type") == "futures_long" else "策略1·期权"
+                if c.get("strategy_type") == "futures_long":
+                    contract = str(c.get("short_symbol") or c.get("symbol") or "—")
+                else:
+                    sk = c.get("short_strike")
+                    lk = c.get("long_strike")
+                    exp = str(c.get("expiration") or "")[5:]
+                    contract = f"USO {exp} {sk:g}/{lk:g}P" if (sk and lk) else str(c.get("symbol") or "USO")
+                ep = f"${c['entry_price']:.2f}" if c.get("entry_price") is not None else "—"
+                xp = f"${c['exit_price']:.2f}" if c.get("exit_price") is not None else "—"
+                pu = f"${c['realized_pnl_usd']:+.2f}" if c.get("realized_pnl_usd") is not None else "—"
+                pr = f"{c['realized_pnl_r']:+.2f}R" if c.get("realized_pnl_r") is not None else "—"
+                ct = str(c.get("closed_at") or "")[:16].replace("T", " ")
+                rs = c.get("exit_reason") or c.get("skip_reason") or ("持仓中" if c.get("state") == "OPEN" else "")
+                tail = f"{ct} {rs}".strip()
+                lines.append(
+                    f"{c['week_key']:<9} {st_lbl:<10} {contract:<22} {c['state']:<18} "
+                    f"{int(c.get('contracts') or 0):>2} {ep:>8} {xp:>8} {pu:>9} {pr:>7}  {tail}"
+                )
+            self._hist_tv.get_buffer().set_text("\n".join(lines))
+
+        orders = data.get("orders") or []
+        if not orders:
+            self._hist_orders_tv.get_buffer().set_text("该模式下暂无历史订单记录。")
+        else:
+            oh = f"{'时间(UTC)':<20} {'周次':<9} {'标的':<6} {'方向':<5} {'状态':<10} {'类型':<16} {'单号':<15} {'手':>2} {'委托价':>8} {'成交价':>8}  备注"
+            ol = [oh, "-" * 124]
+            for a in orders:
+                ts_s = str(a.get("ts") or "")[:19].replace("T", " ")
+                lim = f"${a['limit_price']:.2f}" if a.get("limit_price") is not None else "—"
+                fp = f"${a['fill_price']:.2f}" if a.get("fill_price") is not None else "—"
+                oid = str(a.get("broker_order_id") or "—")
+                ol.append(
+                    f"{ts_s:<20} {str(a.get('week_key') or ''):<9} {str(a.get('symbol') or ''):<6} "
+                    f"{str(a.get('side') or ''):<5} {str(a.get('status') or ''):<10} "
+                    f"{str(a.get('order_type') or '—'):<16} {oid:<15} {int(a.get('quantity') or 0):>2} "
+                    f"{lim:>8} {fp:>8}  {a.get('detail') or ''}"
+                )
+            self._hist_orders_tv.get_buffer().set_text("\n".join(ol))
 
     def _apply_events(self, events: list[dict[str, Any]]) -> None:
         lines = [f"{e['ts']} [{e['level']:<5}] ({e['kind']}) {e['message']}" for e in events]
@@ -862,7 +919,7 @@ class MainWindow(Gtk.ApplicationWindow):
         )
 
     def _on_hist_mode_changed(self, dd: Gtk.DropDown, _pspec) -> None:
-        modes = ["PAPER", "LIVE", "DRY_RUN"]
+        modes = ["LIVE", "PAPER", "DRY_RUN"]
         idx = dd.get_selected()
         if 0 <= idx < len(modes):
             self._history_mode = modes[idx]

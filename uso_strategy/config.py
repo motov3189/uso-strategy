@@ -162,8 +162,8 @@ class Settings:
     s2_symbol: str = "/MCL"
     s2_require_wed_below_prev_fri: bool = True
     s2_entry_timing: str = "wed_globex"        # wed_globex (18:05 ET, 日内保证金) | thu_open (09:30 ET) | wed_close (15:55 ET, 需隔夜保证金)
-    s2_exit_timing: str = "thu_close"          # thu_close (16:40 ET) | fri_close (16:40 ET)
-    s2_exit_minutes_before_1700: int = 20      # 默认 16:40 ET 收盘前平仓
+    s2_exit_timing: str = "thu_close"          # thu_close (16:39 ET) | fri_close (16:39 ET)
+    s2_exit_minutes_before_1700: int = 21      # 默认 16:39 ET 收盘前平仓（提前于 16:40 双保险与 16:45 隔夜红线）
     s2_stop_mode: str = "atr"                  # 固定 ATR(14) 宽灾难止损
     s2_stop_atr_mult: float = 1.0              # 默认 -1.0 × ATR14 止损
     s2_take_profit_r: float = 0.5              # 默认 +0.5R 止盈（OCO 自动挂单）

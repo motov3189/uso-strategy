@@ -358,6 +358,22 @@ class StateStore:
                 mdd = pk - eq
             curve.append({"week": c["week_key"], "cum_r": round(eq, 4), "trade_r": round(r_val, 4)})
 
+        # Fetch historical order attempts scoped to the filtered mode & strategy cycles
+        cycle_ids = [int(c["id"]) for c in cycles]
+        orders: list[dict[str, Any]] = []
+        if cycle_ids:
+            placeholders = ",".join("?" for _ in cycle_ids)
+            with self._lock:
+                orows = self._conn.execute(
+                    f"""SELECT oa.*, wc.week_key, wc.symbol, wc.strategy_type, wc.mode
+                        FROM order_attempts oa
+                        JOIN week_cycles wc ON oa.cycle_id = wc.id
+                        WHERE oa.cycle_id IN ({placeholders})
+                        ORDER BY oa.id DESC LIMIT 120""",
+                    tuple(cycle_ids),
+                ).fetchall()
+                orders = [dict(r) for r in orows]
+
         return {
             "mode": mode.upper(),
             "total_weeks": len(cycles),
@@ -371,4 +387,5 @@ class StateStore:
             "consecutive_losses": self.consecutive_losses(mode),
             "equity_curve": curve,
             "cycles": cycles,
+            "orders": orders,
         }
